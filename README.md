@@ -1,31 +1,7 @@
 # CaveMan Drop
 
-原始碼：<https://github.com/ChiuHuang/caveman-drop>
 
 免帳號、純文字優先的檔案分享。從任何腳本、瀏覽器或 AI 上傳檔案——立刻拿回永久連結。公開分享不需要帳號。
-
-- **瀏覽器**在每個頁面與端點都看到 Material Design 3 介面（MDUI v2）。
-- **語言**由瀏覽器決定：每頁 `<head>` 的內嵌腳本讀 `navigator.languages`
-  （繁中文的 zh-TW／Hant／HK／MO 瀏覽器給繁體中文，其他給 English），記在
-  `lang` cookie，第一次需要換時 reload 一次。`?lang=zh-TW` / `?lang=en`
-  可覆寫（見 `app/i18n.py`）。
-- **腳本與 AI**（`curl`、Python、AI 工具）透過內容協商拿到純 JSON / 純文字。加上 `?format=json` 或 `?format=html` 可強制指定。
-- 機器可讀文件在 `/llms.txt`；完整 API 索引在 `/api`。
-- 登入後是**私人雲端**（Google Drive 那種）：資料夾列、麵包屑、拖曳移動／上傳、
-  標題旁的新增資料夾與上傳圖示、每列可改名／分享／刪除。公開的東西在第二個分頁。
-- `PRIVATE_ONLY_HOSTS`（預設 `pvf.chiuhuang.dev`）裡的網域只給登入用：`/` 未登入
-  就是登入頁，登入後直接是雲端（沒有分頁、沒有公開介面），`/upload` 會導回 `/`。
-  公開 JSON API 在那裡照常運作，腳本不受影響。
-- **整包下載**：資料夾可串流下載成 `.zip`（`/zip/f/{id}` 公開、`/zip/{id}` 私人），
-  邊打包邊傳、不落地。**從網址上傳**：`POST /api/public/upload_url` 讓伺服器透過
-  `PROXY_BASE_URL` 抓回 URL；匿名限速 60 Mbps、登入無限。
-- **資料夾權限**：公開資料夾建立時可設 `perm`——`readonly`（只能看）、`upload`
-  （投遞箱）、`both`（預設全開）；用瀏覽器建立時資料夾綁到該 session，建立者
-  不用登入即可改名／改權限／刪除。私人資料夾分享連結也分 `view` / `upload` /
-  `both` 三種。
-- 短網址（`short_url`）預設指向 `USERCONTENT_HOST`（`usercontent.qiuhuang.dev`），
-  直接落在根路徑：`https://usercontent.qiuhuang.dev/<code>.<ext>`（無
-  `/usercontent/` 前綴；舊路徑照舊轉接）。
 
 ## 快速開始
 
