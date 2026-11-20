@@ -253,7 +253,10 @@ def _meta_line(f: dict) -> str:
 
 
 def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str) -> str:
-    size = f.get("size", 0)
+    # `bytes` is the authoritative byte count. `size` is a legacy KB value in
+    # private/share listings — using it here made multi-thread downloads fetch
+    # only size/1024 bytes (one tiny chunk) instead of the whole file.
+    size = f.get("bytes", f.get("size", 0))
     return (
         f'<mdui-button-icon slot="end-icon" icon="visibility" data-preview="{html.escape(pv)}"'
         f' data-name="{html.escape(f["name"])}" title="{html.escape(t(lang, "btn_preview"))}"></mdui-button-icon>'

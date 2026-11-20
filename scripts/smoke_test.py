@@ -1,5 +1,6 @@
 """Smoke test: browser HTML vs agent text/JSON, upload flows, private mode."""
 import os
+import re
 import sys
 import uuid
 
@@ -597,6 +598,14 @@ r = c.get("/", headers=B)
 assert "big.bin" in r.text and "Direct link" in r.text and "Delete" in r.text and "Preview" in r.text
 assert "data-sortbar" in r.text and "data-sort-size" in r.text
 print("private file row buttons OK")
+
+# Regression: private listings carry a legacy `size` in KB, but the download
+# button must expose the real byte count or the parallel downloader fetches
+# only a tiny prefix of the file.
+_size_m = re.search(r'data-mt-download="[^"]+/dl/' + priv_id + r'"[^>]* data-size="(\d+)"', r.text)
+assert _size_m and int(_size_m.group(1)) == len(blob), \
+    "download data-size must be the byte count, not the legacy KB value"
+print("download button byte size OK")
 
 dl = c.get(f"/dl/{priv_id}", headers={**J, "Range": "bytes=0-99"})
 assert dl.status_code == 206 and dl.headers["Content-Range"].startswith("bytes 0-99/")

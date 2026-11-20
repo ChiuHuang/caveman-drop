@@ -619,13 +619,12 @@
     let size = parseInt(btn.getAttribute("data-size") || "0", 10);
     btn.loading = true;
     try {
-      if (!size) {
-        // 取第一個位元組，從 Content-Range 得知總長度
-        const probe = await fetch(url, { headers: { Range: "bytes=0-0" } });
-        const cr = probe.headers.get("Content-Range") || "";
-        const m = cr.match(/\/(\d+)\s*$/);
-        if (m) size = parseInt(m[1], 10);
-      }
+      // 以伺服器的 Content-Range 為準：data-size 可能過期，或沿用舊的 KB
+      // 數值（私人/分享列表），照它切割只會抓到檔案的極小一部分。
+      const probe = await fetch(url, { headers: { Range: "bytes=0-0" } });
+      const cr = probe.headers.get("Content-Range") || "";
+      const m = cr.match(/\/(\d+)\s*$/);
+      if (m) size = parseInt(m[1], 10);
       if (!size) { window.location.href = url; return; } // 後備：直接下載
       const n = Math.min(THREADS, Math.max(1, Math.ceil(size / (256 * 1024))));
       const part = Math.ceil(size / n);
@@ -644,6 +643,11 @@
       }
       await Promise.all(Array.from({ length: n }, worker));
       const blob = new Blob(bufs.map((b) => new Uint8Array(b)));
+      if (blob.size !== size) {
+        // 伺服器忽略 Range 或長度不一致時，別存下不完整／重複的檔案
+        window.location.href = url;
+        return;
+      }
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = name;
