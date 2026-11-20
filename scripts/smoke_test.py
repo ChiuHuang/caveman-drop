@@ -851,4 +851,25 @@ shutil.rmtree(fresh, ignore_errors=True)
 _settings.tmp_max_age_hours = old_age
 print("tmp sweep OK")
 
+# --- legacy metadata without ctime: mtime survives a container restore ---
+# st_ctime is reset to "now" whenever files are copied into a new container,
+# so falling back to it would make every old file look newly uploaded and
+# bury the real recent ones. st_mtime is preserved.
+from app.storage import entry_meta as _entry_meta
+_legacy_id = "1a2b3c4d-5e6f-4a8b-9c0d-1e2f3a4b5c6d"
+_legacy_dir = os.path.join("airdrop_tmp", "ctime_test")
+os.makedirs(_legacy_dir, exist_ok=True)
+_legacy_payload = os.path.join(_legacy_dir, _legacy_id + ".txt")
+open(_legacy_payload, "wb").write(b"old file")
+with open(os.path.join(_legacy_dir, _legacy_id + ".json"), "w", encoding="utf-8") as _f:
+    _json.dump({"filename": "old.txt", "ext": ".txt"}, _f)
+_old_mtime = time.time() - 90 * 86400
+os.utime(_legacy_payload, (_old_mtime, _old_mtime))
+_meta = _entry_meta(_legacy_dir, _legacy_id)
+assert _meta is not None and abs(_meta["ctime"] - _old_mtime) < 1, (
+    "legacy entry must use the payload mtime, not its inode ctime"
+)
+shutil.rmtree(_legacy_dir, ignore_errors=True)
+print("legacy ctime fallback uses mtime OK")
+
 print("ALL_SMOKE_OK")

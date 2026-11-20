@@ -462,7 +462,11 @@ def entry_meta(dirname: str, file_id: str) -> dict[str, Any] | None:
     try:
         path = payload_path(file_id, dirname, meta.get("ext", ""))
         meta["size"] = int(meta.get("size") or os.path.getsize(path))
-        meta["ctime"] = meta.get("ctime") or os.path.getctime(path)
+        # Legacy entries have no ctime in their JSON. Use mtime, not ctime:
+        # st_ctime is the inode-change time, which gets reset to "now" every
+        # time the container/volume is recreated or files are copied, making
+        # every old file look freshly uploaded. st_mtime survives a restore.
+        meta["ctime"] = meta.get("ctime") or os.path.getmtime(path)
     except OSError:
         return None
     return meta
