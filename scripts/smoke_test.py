@@ -333,9 +333,12 @@ assert anon2.post(f"/delpubdir/{perm_ro}", headers=J).status_code == 401
 pc = own.post("/api/public/folder/perm", headers=OW,
               json={"folder_id": perm_ro, "perm": "upload"})
 assert pc.status_code == 200 and pc.json()["perm"] == "upload"
+_drop_preview = anon2.get(f"/og/f/{perm_ro}.png")
+assert _drop_preview.status_code == 200
 up2 = anon2.post("/api/public/upload", headers=J,
                  files={"file": ("drop.txt", b"give")}, data={"folder": perm_ro})
 assert up2.status_code == 200
+assert own.get(f"/og/f/{perm_ro}.png").content == _drop_preview.content
 assert anon2.get(f"/api/public/folder/{perm_ro}", headers=J).status_code == 403
 assert anon2.get(f"/dl/pub/{perm_ro}/{own_up.json()['file_id']}", headers=J).status_code == 403
 assert anon2.get(f"/zip/f/{perm_ro}", headers=J).status_code == 403
@@ -343,6 +346,7 @@ assert anon2.get(f"/zip/f/{perm_ro}", headers=J).status_code == 403
 assert own.post("/api/public/folder/perm", headers=OW,
                 json={"folder_id": perm_ro, "perm": "both"}).json()["perm"] == "both"
 assert anon2.get(f"/api/public/folder/{perm_ro}", headers=J).status_code == 200
+assert anon2.get(f"/og/f/{perm_ro}.png").content != _drop_preview.content
 # the owner sees the permission switcher on the folder page; then deletes it
 fh = own.get(f"/f/{perm_ro}", headers=B)
 assert "data-perm-set" in fh.text, "owner must see the perm switcher"
@@ -714,6 +718,9 @@ utok = su.json()["token"]
 assert su.json()["url"].endswith(f"/s/{utok}")
 
 sp = c.get(f"/s/{vtok}", headers=B)
+assert f'/og/s/{vtok}.png' in sp.text
+assert anon2.get(f"/og/s/{vtok}.png").content != anon2.get(f"/og/s/{utok}.png").content
+assert anon2.get(f"/og/s/{vtok}.png").headers["cache-control"] == "private, no-store"
 assert "工作" in sp.text and "renamed.txt" in sp.text and "View only" in sp.text
 assert "Upload to this folder" not in sp.text
 sp = c.get(f"/s/{utok}", headers=B)
@@ -742,6 +749,7 @@ assert sd.status_code == 200 and sd.content == b"shared", (sd.status_code, sd.co
 rv = c.post("/api/share/revoke", headers=J, json={"token": vtok})
 assert rv.status_code == 200
 assert c.get(f"/s/{vtok}", headers=J).status_code == 404
+assert anon2.get(f"/og/s/{vtok}.png").status_code == 404
 print("share view/upload/revoke OK")
 
 d = c.get(f"/deldir/{pfolder}", headers=J)
@@ -871,5 +879,27 @@ assert _meta is not None and abs(_meta["ctime"] - _old_mtime) < 1, (
 )
 shutil.rmtree(_legacy_dir, ignore_errors=True)
 print("legacy ctime fallback uses mtime OK")
+
+# --- OpenGraph: site card, folder card, and the meta tags in <head> ---
+import io as _io
+from PIL import Image as _Image
+
+_r = c.get("/og.png")
+assert _r.status_code == 200 and _r.headers["content-type"] == "image/png", _r.status_code
+assert _r.content[:8] == b"\x89PNG\r\n\x1a\n", "site card must be a PNG"
+assert _Image.open(_io.BytesIO(_r.content)).size == (1200, 630)
+_og_folder = f3.json()["folder_id"]
+_bot = {"User-Agent": "Discordbot/2.0", "Accept": "*/*"}
+_folder_html = anon2.get(f"/f/{_og_folder}", headers=_bot)
+assert f'/og/f/{_og_folder}.png' in _folder_html.text
+assert 'property="og:description"' in _folder_html.text
+_fr = c.get(f"/og/f/{_og_folder}.png")
+assert _fr.status_code == 200 and _fr.headers["content-type"] == "image/png"
+assert _Image.open(_io.BytesIO(_fr.content)).size == (1200, 630)
+_home = c.get("/", headers=B)
+assert 'property="og:image"' in _home.text and 'property="og:title"' in _home.text
+assert 'name="description"' in _home.text and 'name="twitter:card"' in _home.text
+assert 'property="og:image" content="' in _home.text
+print("OpenGraph cards + meta OK")
 
 print("ALL_SMOKE_OK")

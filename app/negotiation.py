@@ -48,6 +48,13 @@ def wants_html(request: Request) -> bool:
     if fmt in ("json", "text", "txt"):
         return False
     accept = request.headers.get("accept", "")
+    ua = request.headers.get("user-agent", "")
+    # Social unfurlers often send */* and don't identify as browsers.
+    if request.method == "GET" and any(bot in ua.lower() for bot in (
+        "facebookexternalhit", "facebot", "twitterbot", "discordbot",
+        "slackbot-linkexpanding", "telegrambot", "linkedinbot", "whatsapp",
+    )):
+        return True
     if "text/html" not in accept:
         return False
-    return is_browser_ua(request.headers.get("user-agent", ""))
+    return is_browser_ua(ua)

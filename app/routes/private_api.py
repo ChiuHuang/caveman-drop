@@ -60,7 +60,7 @@ from ..storage import (
     zip_stream_request,
 )
 from ..i18n import lang_for, t
-from ..ui import drive_panel, page, share_file_rows, thread_panel
+from ..ui import drive_panel, fmt_size, page, share_file_rows, thread_panel
 from ..auth import authed, query_auth_ok
 from ..urls import base_url
 from urllib.parse import quote
@@ -466,7 +466,15 @@ async def share_page(request: Request, token: str):
         </div>""",
             active="home",
             lang=lang,
-        )
+            description=(
+                f'{t(lang, "share_meta_one" if len(files) == 1 else "share_meta", n=len(files), mode=mode)}'
+                f' · {fmt_size(sum(f["bytes"] for f in files))}'
+                if can_view else t(lang, "perm_upload")
+            ),
+            og_url=f"{base}/s/{token}",
+            og_image=f"{base}/og/s/{token}.png",
+        ),
+        headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex"},
     )
 
 

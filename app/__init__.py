@@ -19,6 +19,7 @@ from .config import settings
 from .i18n import lang_for, t
 from .negotiation import wants_html
 from .routes import docs, pages, private_api, public_api, system
+from .routes import og as og_routes
 from .ui import page
 
 
@@ -59,6 +60,7 @@ def create_app() -> FastAPI:
     static_dir = os.path.join(os.path.dirname(__file__), "static")
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
+    app.include_router(og_routes.router)
     app.include_router(pages.router)
     app.include_router(public_api.router)
     app.include_router(private_api.router)

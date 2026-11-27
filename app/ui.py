@@ -106,6 +106,13 @@ def auth_button(lang: str, authed: bool) -> str:
     )
 
 
+def _site_origin() -> str:
+    """Absolute origin for OpenGraph URLs (scrapers need absolute image URLs)."""
+    from .config import settings
+
+    return settings.public_base_url or "https://file.chiuhuang.dev"
+
+
 def page(
     title: str,
     body: str,
@@ -115,6 +122,9 @@ def page(
     lang: str = EN,
     extra_qs: str = "",
     solo: bool = False,
+    description: str = "",
+    og_url: str = "",
+    og_image: str = "",
 ) -> str:
     nav_html = []
     for key, label, href, icon in nav_items(lang, active, authed, solo):
@@ -125,12 +135,37 @@ def page(
             f'<mdui-icon slot="icon" name="{icon}"></mdui-icon>'
             "</mdui-list-item>"
         )
+    origin = _site_origin()
+    full_title = f"{title} — CaveMan Drop"
+    desc = description or t(lang, "tagline")
+    image = og_image or origin + "/og.png"
+    locale = "zh_TW" if lang == ZH else "en_US"
+    url_tag = f'<meta property="og:url" content="{html.escape(og_url)}">' if og_url else ""
+    meta = f"""<meta name="description" content="{html.escape(desc)}">
+<meta name="theme-color" content="#1565c0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#002c6a" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="CaveMan Drop">
+<meta property="og:title" content="{html.escape(full_title)}">
+<meta property="og:description" content="{html.escape(desc)}">
+{url_tag}
+<meta property="og:image" content="{html.escape(image)}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{html.escape(title)}">
+<meta property="og:locale" content="{locale}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{html.escape(full_title)}">
+<meta name="twitter:description" content="{html.escape(desc)}">
+<meta name="twitter:image" content="{html.escape(image)}">"""
     return f"""<!DOCTYPE html>
 <html lang="{html.escape(lang)}" class="mdui-theme-auto" data-lang="{html.escape(lang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} — CaveMan Drop</title>
+<title>{html.escape(full_title)}</title>
+{meta}
 {LANG_SCRIPT}
 <link rel="stylesheet" href="{MDUI_CSS}">
 <link rel="stylesheet" href="{ICON_FONT}">
@@ -263,8 +298,8 @@ def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str) -> str:
         f'<mdui-button-icon slot="end-icon" icon="download" data-mt-download="{html.escape(dl)}"'
         f' data-name="{html.escape(f["name"])}" data-size="{size}"'
         f' title="{html.escape(t(lang, "btn_download"))}"></mdui-button-icon>'
-        f'<mdui-button slot="end-icon" variant="text" data-copy="{html.escape(dl)}">'
-        f"{html.escape(copy_label)}</mdui-button>"
+        f'<mdui-button-icon slot="end-icon" icon="link" data-copy="{html.escape(dl)}"'
+        f' title="{html.escape(copy_label)}"></mdui-button-icon>'
     )
 
 
@@ -340,9 +375,10 @@ def private_file_rows(
             f'<div class="fmeta">{_meta_line(f)}</div></div>'
             + _row_buttons(lang, f, dl, pv, t(lang, "btn_direct_link"))
             + rename
-            + f'<mdui-button slot="end-icon" variant="text" data-delete="{html.escape(del_url)}"'
+            + f'<mdui-button-icon slot="end-icon" icon="delete" data-delete="{html.escape(del_url)}"'
             + post
-            + f' data-name="{html.escape(f["name"])}">{html.escape(t(lang, "btn_delete"))}</mdui-button>'
+            + f' data-name="{html.escape(f["name"])}"'
+            + f' title="{html.escape(t(lang, "btn_delete"))}"></mdui-button-icon>'
             "</mdui-list-item>"
         )
     body = "".join(rows)

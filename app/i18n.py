@@ -177,6 +177,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "login_err": {ZH: "密碼錯誤，請再試一次。", EN: "Wrong password, try again."},
     # folder / share pages
     "folder_public": {ZH: "公開資料夾 · {n} 個檔案", EN: "Public folder · {n} files"},
+    "folder_public_one": {ZH: "公開資料夾 · {n} 個檔案", EN: "Public folder · {n} file"},
     "copy_share": {ZH: "複製分享連結", EN: "Copy share link"},
     "btn_share": {ZH: "分享", EN: "Share"},
     "share_link": {ZH: "連結", EN: "Link"},
@@ -186,6 +187,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "signout_first": {ZH: "登出以上傳公開檔案", EN: "Sign out to upload"},
     "share_folder_h": {ZH: "上傳到此資料夾", EN: "Upload to this folder"},
     "share_meta": {ZH: "分享資料夾 · {n} 個檔案 · {mode}", EN: "Shared folder · {n} files · {mode}"},
+    "share_meta_one": {ZH: "分享資料夾 · {n} 個檔案 · {mode}", EN: "Shared folder · {n} file · {mode}"},
     "unnamed_folder": {ZH: "未命名資料夾", EN: "Untitled folder"},
     "not_found": {ZH: "找不到", EN: "Not found"},
     "not_found_folder": {ZH: "找不到這個資料夾。", EN: "That folder does not exist."},

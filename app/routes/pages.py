@@ -28,7 +28,7 @@ from ..storage import (
     short_code,
 )
 from ..i18n import lang_for, t
-from ..ui import drive_panel, file_rows, page, public_upload_form
+from ..ui import drive_panel, file_rows, fmt_size, page, public_upload_form
 from ..auth import authed
 from ..urls import base_url, private_only
 from .public_api import _folder_gate
@@ -86,6 +86,8 @@ def _dashboard_html(request: Request, is_signed_in: bool) -> str:
         active="home",
         authed=False,
         lang=lang,
+        og_url=f"{base}/",
+        og_image=f"{base}/og.png",
     )
 
 
@@ -366,8 +368,15 @@ def _folder_html(request: Request, folder_id: str) -> HTMLResponse | None:
         active="upload",
         authed=is_signed_in,
         lang=lang,
+        description=(
+            f'{t(lang, "folder_public_one" if len(files) == 1 else "folder_public", n=len(files))}'
+            f' · {fmt_size(sum(f["size"] for f in files))}'
+            if gate["perm"] != "upload" else t(lang, "perm_upload")
+        ),
+        og_url=f"{base}/f/{folder_id}",
+        og_image=f"{base}/og/f/{folder_id}.png",
     )
-    return HTMLResponse(body)
+    return HTMLResponse(body, headers={"Cache-Control": "private, no-store"})
 
 
 def _folder_text(request: Request, folder_id: str) -> PlainTextResponse:

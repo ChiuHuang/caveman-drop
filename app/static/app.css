@@ -36,11 +36,15 @@ body, input, button, textarea, select {
 }
 
 .page { max-width: 960px; margin: 0 auto; padding: 16px 16px 48px; }
-.hero { padding: 16px 20px; margin-bottom: 12px; }
-.hero h1 { margin: 0 0 4px; font-size: 1.5rem; }
+.hero {
+  display: block; padding: clamp(20px, 4vw, 40px); margin-bottom: 16px;
+  background: rgb(var(--mdui-color-primary-container));
+  color: rgb(var(--mdui-color-on-surface));
+}
+.hero h1 { margin: 0 0 8px; font-size: clamp(1.6rem, 4vw, 2.6rem); overflow-wrap: anywhere; }
 .hero p { opacity: .8; margin: 4px 0 12px; }
-.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
-.stack { display: grid; gap: 12px; }
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+.stack { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
 
 /* 分享清單：連結 / QR / 權限，按下分享才展開 */
 .share-list {
@@ -197,3 +201,28 @@ mdui-list-item.dragging { opacity: .45; }
 .st.live { color: var(--seg-color, rgb(var(--mdui-color-primary))); font-weight: 600; animation: segblink var(--pulse-dur, .8s) infinite alternate; }
 .st.ok { color: rgb(var(--mdui-color-tertiary, var(--mdui-color-primary))); }
 .st.err { color: rgb(var(--mdui-color-error)); }
+
+@media (max-width: 700px) {
+  .page { padding: 10px 12px 32px; }
+  .card-pad, .prose-wrap { padding: 14px; }
+  .hero { padding: 20px; }
+  .drive-head { flex-wrap: wrap; gap: 6px 12px; }
+  .drive-head .form-row { margin: 0; }
+  .crumbs .crumb { flex-shrink: 0; }
+  .docs-nav { position: static; }
+  .docs-layout { grid-template-columns: minmax(0, 1fr); }
+  form[data-chunked] input[type="file"]:not(.visually-hidden) { flex: 1 1 100%; min-width: 0; }
+  .form-row { gap: 8px; }
+  .rlink { flex-wrap: wrap; }
+  .rlink code { flex: 1 1 70%; }
+  .share-qr { max-width: 100%; height: auto; aspect-ratio: 1; box-sizing: border-box; }
+  .tptable { max-width: 100%; overflow-wrap: anywhere; }
+  .tptable th, .tptable td { padding: 4px; }
+  .file-list mdui-list-item::part(container) { flex-wrap: wrap; padding: 8px 6px 4px; }
+  .file-list mdui-list-item > div { min-width: 0; overflow-wrap: anywhere; }
+  .file-list mdui-list-item::part(body) { flex: 1 1 calc(100% - 52px); min-width: 0; }
+  .file-list .frow-btns { max-width: 100%; flex-wrap: wrap; }
+  .file-list mdui-list-item::part(end-icon) { width: 100%; justify-content: flex-end; margin-inline: 0; }
+  .file-list mdui-list-item + mdui-list-item { border-top: 1px solid rgb(var(--mdui-color-outline-variant)); }
+  mdui-top-app-bar-title { font-size: 1.05rem; }
+}
