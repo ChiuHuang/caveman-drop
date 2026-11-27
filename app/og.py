@@ -1,9 +1,10 @@
 """GitHub-style OpenGraph cards, rendered server-side as PNG.
 
 The deployments that run this app are Python-only containers (no Node), so
-Satori/resvg are not available. Pillow draws the same kind of card: a white
-panel on a light background, the folder name as a headline, and a file-list
-panel with colour-coded type tiles plus a linguist-style type bar.
+Satori/resvg are not available. Pillow draws the same kind of card GitHub
+serves for repositories: a flat white canvas, the name in large type, a muted
+description, an app-avatar tile, a row of stats and a full-bleed bar of the
+file-type mix.
 
 Everything is cached in memory by a small key so repeated crawler hits on the
 same folder do not re-render.
@@ -21,19 +22,14 @@ from PIL import Image, ImageDraw, ImageFont
 W, H = 1200, 630
 FONT_PATH = os.path.join(os.path.dirname(__file__), "static", "fonts", "NotoSansTC.ttf")
 
-BG = (232, 237, 244)
-CARD = (255, 255, 255)
-CARD_EDGE = (211, 220, 231)
-PANEL_BG = (248, 250, 252)
-PANEL_EDGE = (226, 232, 240)
-DIVIDER = (232, 238, 245)
-INK = (15, 23, 42)
-MUTED = (91, 102, 117)
-FAINT = (148, 158, 172)
+BG = (255, 255, 255)
+INK = (31, 35, 40)
+MUTED = (89, 99, 110)
+FAINT = (139, 148, 158)
+TRACK = (234, 238, 242)
 ACCENT = (21, 101, 192)
-SOFT = (232, 240, 254)
 
-# GitHub-linguist-ish palette keyed by the first matching extension.
+# GitHub-linguist-ish palette keyed by extension.
 _TYPE_COLORS = {
     "ipa": (191, 60, 145),
     "apk": (60, 145, 90),
@@ -79,12 +75,6 @@ _TYPE_COLORS = {
 }
 _OTHER = (163, 170, 180)
 
-_SHORT_LABEL = {
-    "jpeg": "JPG", "jfif": "JPG", "tiff": "TIF", "webp": "WEB",
-    "docx": "DOC", "xlsx": "XLS", "pptx": "PPT", "mpeg": "MPG",
-}
-
-
 _FONTS: dict[tuple[int, bool], ImageFont.FreeTypeFont] = {}
 
 
@@ -100,15 +90,6 @@ def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
         pass
     _FONTS[key] = font
     return font
-
-
-def _tracked(draw, xy, text: str, font, fill: tuple, tracking: float = 2.0) -> float:
-    """Draw letter-spaced text; returns its width."""
-    x, y = xy
-    for ch in text:
-        draw.text((x, y), ch, font=font, fill=fill)
-        x += draw.textlength(ch, font=font) + tracking
-    return x - tracking - xy[0]
 
 
 def _is_cjk(ch: str) -> bool:
@@ -139,7 +120,7 @@ def _fit(draw: ImageDraw.ImageDraw, text: str, font, max_w: int) -> str:
 
 
 def _wrap(draw, text: str, font, max_w: int, max_lines: int = 2) -> list[str]:
-    """Word wrap that also breaks inside CJK runs (which have no spaces)."""
+    """Word wrap that also breaks inside CJK runs and long unbroken tokens."""
     text = " ".join(str(text or "").split())
     if not text:
         return []
@@ -157,7 +138,6 @@ def _wrap(draw, text: str, font, max_w: int, max_lines: int = 2) -> list[str]:
         if buf:
             tokens.append(buf)
 
-    # A single unbroken token (a long filename, a URL) still has to wrap.
     pieces: list[str] = []
     for tok in tokens:
         if draw.textlength(tok, font=font) <= max_w:
@@ -209,12 +189,25 @@ def _ext_of(name: str, ext: str = "") -> str:
     return ""
 
 
+def size_of(f: dict) -> int:
+    return int(f.get("bytes") or f.get("size") or 0)
+
+
+def human_size(n: int) -> str:
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return (f"{int(n)} B" if unit == "B" else f"{n:.1f} {unit}")
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
 def type_segments(files: list[dict], limit: int = 7) -> list[tuple[str, tuple[int, int, int], float]]:
     """Top file types by total bytes, as (label, colour, fraction) for a bar."""
     sizes: Counter[str] = Counter()
     total = 0
     for f in files:
-        n = int(f.get("bytes") or f.get("size") or 0)
+        n = size_of(f)
         if n <= 0:
             continue
         key = _ext_of(f.get("name", ""), f.get("ext", "")) or "other"
@@ -230,32 +223,18 @@ def type_segments(files: list[dict], limit: int = 7) -> list[tuple[str, tuple[in
     return out
 
 
-def _human(n: int) -> str:
-    n = float(n or 0)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
-            return (f"{int(n)} B" if unit == "B" else f"{n:.1f} {unit}")
-        n /= 1024
-    return f"{n:.1f} TB"
+def type_count(files: list[dict]) -> int:
+    return len({_ext_of(f.get("name", ""), f.get("ext", "")) for f in files})
 
 
-def _bytes_of(f: dict) -> int:
-    return int(f.get("bytes") or f.get("size") or 0)
-
-
-def _on_color(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
-    r, g, b = rgb
-    return (17, 24, 39) if (0.299 * r + 0.587 * g + 0.114 * b) > 165 else (255, 255, 255)
-
-
-def _ext_label(name: str, ext: str = "") -> str:
-    e = _ext_of(name, ext)
-    if not e:
-        return "FILE"
-    return _SHORT_LABEL.get(e, e)[:4].upper()
-
-
-# ---------- glyphs ----------
+def type_labels(files: list[dict], limit: int = 6) -> list[str]:
+    """The most common file types, as uppercase extension labels."""
+    counts: Counter[str] = Counter()
+    for f in files:
+        ext = _ext_of(f.get("name", ""), f.get("ext", ""))
+        if ext:
+            counts[ext] += 1
+    return [k.upper() for k, _ in counts.most_common(limit)]
 
 
 def _folder_mark(draw, cx: float, cy: float, s: float, color=(255, 255, 255)) -> None:
@@ -270,232 +249,115 @@ def _folder_mark(draw, cx: float, cy: float, s: float, color=(255, 255, 255)) ->
     )
 
 
-def _arrow_up(draw, cx: float, cy: float, width: int = 4, color=(255, 255, 255)) -> None:
-    draw.line((cx, cy + 13, cx, cy - 11), fill=color, width=width)
-    draw.line((cx - 11, cy - 1, cx, cy - 12, cx + 11, cy - 1), fill=color, width=width, joint="curve")
-
-
-def _brand_mark(draw, x: int, y: int, size: int, badge: str) -> None:
-    draw.rounded_rectangle((x, y, x + size, y + size), radius=int(size * 0.28), fill=ACCENT)
+def _avatar(draw, box, badge: str) -> None:
+    x0, y0, x1, y1 = box
+    size = x1 - x0
+    draw.rounded_rectangle(box, radius=int(size * 0.22), fill=ACCENT)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     if badge == "folder":
-        _folder_mark(draw, x + size / 2, y + size / 2 + 1, size * 0.6)
+        _folder_mark(draw, cx, cy + 4, size * 0.62)
     else:
-        f = _font(int(size * 0.42), bold=True)
-        label = _fit(draw, badge, f, size - 8)
-        draw.text((x + size / 2, y + size / 2 + 1), label, font=f, fill=(255, 255, 255), anchor="mm")
+        f = _font(int(size * 0.34), bold=True)
+        label = _fit(draw, badge, f, size - 24)
+        draw.text((cx, cy + 2), label, font=f, fill=(255, 255, 255), anchor="mm")
 
 
-def _pill(draw, right_x: int, y: int, text: str) -> int:
-    f = _font(18, bold=True)
-    h = 34
-    tw = draw.textlength(text, font=f)
-    w = 30 + 10 + tw + 20
-    x0 = right_x - w
-    draw.rounded_rectangle((x0, y, right_x, y + h), radius=h // 2, fill=SOFT)
-    draw.ellipse((x0 + 15, y + h / 2 - 4, x0 + 23, y + h / 2 + 4), fill=ACCENT)
-    draw.text((x0 + 30, y + h / 2 + 1), text, font=f, fill=ACCENT, anchor="lm")
-    return w
+def _pills(draw, labels: list[str], x: float, y: float, max_w: int) -> int:
+    """GitHub-topic-style pills; returns the height used (0 when none fit)."""
+    if not labels:
+        return 0
+    f = _font(24, bold=False)
+    h, pad, gap = 46, 20, 12
+    cy = y + h / 2
+    right = x + max_w
+    cx = x
+    for label in labels:
+        w = draw.textlength(label, font=f) + pad * 2
+        if cx + w > right:
+            break
+        draw.rounded_rectangle((cx, y, cx + w, y + h), radius=h // 2, fill=(221, 244, 255))
+        draw.text((cx + w / 2, cy + 1), label, font=f, fill=(9, 105, 218), anchor="mm")
+        cx += w + gap
+    return h if cx > x else 0
 
 
-def _segments_bar(img: Image.Image, segs, x, y, w, h) -> None:
-    """Pill-shaped type bar drawn into a strip and masked to rounded ends."""
-    ImageDraw.Draw(img).rounded_rectangle((x, y, x + w, y + h), radius=h // 2, fill=(226, 232, 240))
+def _types_bar(img: Image.Image, segs, y: int, h: int) -> None:
+    """Full-bleed GitHub language bar: square ends, no border."""
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, y, W, y + h), fill=TRACK)
     if not segs:
         return
-    strip = Image.new("RGB", (w, h), (226, 232, 240))
-    sd = ImageDraw.Draw(strip)
-    cursor = 0
     total = sum(s[2] for s in segs) or 1
+    x = 0
     for i, (_label, color, frac) in enumerate(segs):
-        seg_w = int(round(w * frac / total))
-        if i == len(segs) - 1:
-            seg_w = w - cursor
+        seg_w = W - x if i == len(segs) - 1 else int(round(W * frac / total))
         if seg_w <= 0:
             continue
-        sd.rectangle((cursor, 0, cursor + seg_w, h), fill=color)
-        cursor += seg_w
-    mask = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=255)
-    img.paste(strip, (x, y), mask)
-
-
-# ---------- panels ----------
-
-HEADER_H = 44
-ROW_H = 45
-MORE_H = 30
-PANEL_PAD = 8
-
-
-def _panel_height(n_rows: int, more: bool) -> int:
-    return HEADER_H + n_rows * ROW_H + (MORE_H if more else 0) + PANEL_PAD
-
-
-def _file_row(draw, x0: int, x1: int, y: int, row: tuple) -> None:
-    name, size_label, color, label = row
-    cy = y + ROW_H / 2
-    d = draw
-    d.rounded_rectangle((x0 + 26, cy - 17, x0 + 60, cy + 17), radius=9, fill=color)
-    f_lab = _font(12, bold=True)
-    d.text((x0 + 43, cy + 1), _fit(d, label, f_lab, 30), font=f_lab, fill=_on_color(color), anchor="mm")
-
-    f_size = _font(18)
-    size_w = d.textlength(size_label, font=f_size)
-    f_name = _font(21)
-    name_w = (x1 - 26) - (x0 + 76) - size_w - 24
-    d.text((x0 + 76, cy + 1), _fit(d, name, f_name, name_w), font=f_name, fill=INK, anchor="lm")
-    d.text((x1 - 26, cy + 1), size_label, font=f_size, fill=MUTED, anchor="rm")
-
-
-def _file_panel(img, draw, box, files: list[dict], more: int, total_bytes: int, drop: bool = False) -> None:
-    x0, y0, x1, y1 = box
-    draw.rounded_rectangle(box, radius=20, fill=PANEL_BG, outline=PANEL_EDGE, width=2)
-
-    f_head = _font(14, bold=True)
-    tw = _tracked(draw, (x0 + 26, y0 + 17), "FILES", f_head, FAINT, 2.2)
-    draw.text((x0 + 26 + tw + 12, y0 + 15), f"{len(files) + more:,}", font=_font(16, bold=True), fill=MUTED)
-    draw.text((x1 - 26, y0 + 15), _human(total_bytes), font=_font(16), fill=MUTED, anchor="ra")
-
-    rows = []
-    for f in files:
-        e = _ext_of(f.get("name", ""), f.get("ext", ""))
-        rows.append((str(f.get("name") or ""), _human(_bytes_of(f)),
-                     _TYPE_COLORS.get(e, _OTHER), _ext_label(f.get("name", ""), f.get("ext", ""))))
-
-    for i, row in enumerate(rows):
-        _file_row(draw, x0, x1, y0 + HEADER_H + i * ROW_H, row)
-        if i:
-            sep_y = y0 + HEADER_H + i * ROW_H
-            draw.line((x0 + 26, sep_y, x1 - 26, sep_y), fill=DIVIDER, width=1)
-
-    if more:
-        draw.text((x0 + 26, y0 + HEADER_H + len(rows) * ROW_H + 10),
-                  f"+{more:,} more file{'s' if more != 1 else ''}",
-                  font=_font(16, bold=True), fill=ACCENT)
-    # A roomy panel with a short list gets a quiet drop affordance.
-    used = HEADER_H + len(rows) * ROW_H + (MORE_H if more else 0)
-    if drop and (y1 - y0) - used >= 80:
-        draw.text(((x0 + x1) / 2, y1 - 34), "Drop files here to add more",
-                  font=_font(16), fill=FAINT, anchor="mm")
-    # baseline under the header
-    draw.line((x0 + 26, y0 + HEADER_H, x1 - 26, y0 + HEADER_H), fill=DIVIDER, width=1)
-
-
-def _empty_panel(draw, box, hint: str, sub: str, drop: bool) -> None:
-    x0, y0, x1, y1 = box
-    draw.rounded_rectangle(box, radius=20, fill=PANEL_BG, outline=PANEL_EDGE, width=2)
-    cx = (x0 + x1) / 2
-    cy = (y0 + y1) / 2 - 26
-    if drop:
-        draw.ellipse((cx - 28, cy - 28, cx + 28, cy + 28), fill=ACCENT)
-        _arrow_up(draw, cx, cy + 1)
-    else:
-        draw.ellipse((cx - 28, cy - 28, cx + 28, cy + 28), fill=SOFT)
-        _folder_mark(draw, cx, cy + 1, 30, ACCENT)
-    draw.text((cx, cy + 56), _fit(draw, hint, _font(24, bold=True), (x1 - x0) - 60),
-              font=_font(24, bold=True), fill=INK, anchor="mm")
-    if sub:
-        draw.text((cx, cy + 88), _fit(draw, sub, _font(18), (x1 - x0) - 60),
-                  font=_font(18), fill=MUTED, anchor="mm")
-
-
-# ---------- card ----------
+        d.rectangle((x, y, x + seg_w, y + h), fill=color)
+        x += seg_w
 
 
 def render(
     title: str,
-    subtitle: str = "",
+    description: str = "",
+    stats: list[tuple[str, str]] | None = None,
     files: list[dict] | None = None,
     *,
     badge: str = "folder",
-    pill: str = "",
-    brand: str = "CaveMan Drop",
     footer: str = "file.chiuhuang.dev",
-    empty_hint: str = "Drop a file, get a link",
-    empty_sub: str = "Permanent link the moment it lands",
-    drop: bool = True,
+    pills: list[str] | None = None,
 ) -> bytes:
     files = list(files or [])
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
 
-    # Card
-    d.rounded_rectangle((40, 34, W - 40, H - 36), radius=28, fill=CARD, outline=CARD_EDGE, width=2)
+    # App avatar, top right, like a repo's owner avatar.
+    _avatar(d, (940, 62, 1118, 240), badge)
 
-    # Brand row
-    _brand_mark(d, 96, 70, 38, badge)
-    d.text((148, 90), brand, font=_font(23, bold=True), fill=INK, anchor="lm")
-    if pill:
-        _pill(d, W - 96, 72, pill)
-
-    # Headline
-    tx, ty = 96, 126
-    f_title = _font(64, bold=True)
-    lines = _wrap(d, title, f_title, 1008, 2)
-    line_h = 76
+    # Name
+    x = 80
+    max_w = 830
+    f_title = _font(74, bold=True)
+    lines = _wrap(d, title, f_title, max_w, 2)
+    line_h = 84
     if len(lines) > 1:
-        f_title = _font(56, bold=True)
-        lines = _wrap(d, title, f_title, 1008, 2)
-        line_h = 68
-
-    # Subtitle
-    f_sub = _font(26)
-    sub_lines = _wrap(d, subtitle, f_sub, 1008, 2) if subtitle else []
-    sub_h = len(sub_lines) * 34
-
-    # Pick how many rows fit, then let the panel fill down to the footer.
-    panel_bottom = 510
-    title_h = len(lines) * line_h
-    top = 126
-    y = top + title_h + 14 + sub_h + 26
-    visible, more, panel_h = files[:3], 0, max(106, panel_bottom - y)
-    if files:
-        avail = panel_bottom - y
-        for n in range(min(3, len(files)), 0, -1):
-            more_n = len(files) - n
-            if _panel_height(n, more_n > 0) <= avail:
-                visible, more = files[:n], more_n
-                break
-        else:
-            visible = files[:1]
-            more = len(files) - 1 if _panel_height(1, True) <= avail else 0
-        panel_h = max(_panel_height(len(visible), more > 0), avail)
-
-    y = top
+        f_title = _font(62, bold=True)
+        lines = _wrap(d, title, f_title, max_w, 2)
+        line_h = 80
+    y = 88
     for line in lines:
-        d.text((tx, y), line, font=f_title, fill=INK)
+        d.text((x, y), line, font=f_title, fill=INK)
         y += line_h
-    y += 14
-    for line in sub_lines:
-        d.text((tx, y), line, font=f_sub, fill=MUTED)
+
+    # Description
+    if description:
+        y += 40
+        f_desc = _font(30)
+        for line in _wrap(d, description, f_desc, max_w, 2):
+            d.text((x, y), line, font=f_desc, fill=MUTED)
+            y += 42
+
+    # File-type pills, like a repo's topics.
+    labels = list(pills) if pills is not None else type_labels(files)
+    if labels:
         y += 34
-    y += 26
+        used = _pills(d, labels, x, y, max_w)
+        if used:
+            y += used
 
-    if files:
-        _file_panel(img, d, (96, y, W - 96, y + panel_h), visible, more,
-                    sum(_bytes_of(f) for f in files), drop)
-    else:
-        _empty_panel(d, (96, y, W - 96, max(y + 176, panel_bottom)), empty_hint, empty_sub, drop)
+    # Stats, GitHub-style: a bold value over a muted label.
+    stats = list(stats or [])[:3]
+    f_stat = _font(38, bold=True)
+    f_label = _font(24)
+    sx, sy = 80, 458
+    for value, label in stats:
+        d.text((sx, sy), _fit(d, value, f_stat, 250), font=f_stat, fill=INK)
+        d.text((sx, sy + 54), _fit(d, label, f_label, 250), font=f_label, fill=MUTED)
+        sx += 280
 
-    # Footer: type bar, legend, domain
-    fy = 522
-    d.line((96, fy, W - 96, fy), fill=DIVIDER, width=1)
-    segs = type_segments(files)
-    if len(segs) > 1:
-        _segments_bar(img, segs, 96, fy + 12, W - 192, 8)
-    if segs:
-        lx = 96
-        f_leg = _font(15)
-        for label, color, frac in segs[:5]:
-            if frac < 0.01:
-                break
-            txt = _fit(d, f"{label} {frac * 100:.0f}%", f_leg, 160)
-            if lx + 14 + d.textlength(txt, font=f_leg) > W - 250:
-                break
-            d.ellipse((lx, fy + 26, lx + 8, fy + 34), fill=color)
-            d.text((lx + 14, fy + 30), txt, font=f_leg, fill=MUTED, anchor="lm")
-            lx += 14 + d.textlength(txt, font=f_leg) + 20
-    d.text((W - 96, fy + 30), footer, font=_font(16), fill=FAINT, anchor="rm")
+    d.text((W - 80, 492), footer, font=_font(21), fill=FAINT, anchor="rm")
+
+    _types_bar(img, type_segments(files), H - 28, 28)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)

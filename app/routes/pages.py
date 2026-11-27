@@ -87,6 +87,8 @@ def _dashboard_html(request: Request, is_signed_in: bool) -> str:
         authed=False,
         lang=lang,
         og_url=f"{base}/",
+        social_title="丟檔案，拿連結。",
+        social_description="免註冊、免安裝，上傳後立刻取得永久連結。",
         og_image=f"{base}/og.png",
     )
 
@@ -374,6 +376,7 @@ def _folder_html(request: Request, folder_id: str) -> HTMLResponse | None:
             if gate["perm"] != "upload" else t(lang, "perm_upload")
         ),
         og_url=f"{base}/f/{folder_id}",
+        social_description=("僅限上傳，只有擁有者看得到內容。" if gate["perm"] == "upload" else "公開資料夾，任何人都能檢視與下載。"),
         og_image=f"{base}/og/f/{folder_id}.png",
     )
     return HTMLResponse(body, headers={"Cache-Control": "private, no-store"})

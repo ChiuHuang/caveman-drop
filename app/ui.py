@@ -125,6 +125,8 @@ def page(
     description: str = "",
     og_url: str = "",
     og_image: str = "",
+    social_title: str = "",
+    social_description: str = "",
 ) -> str:
     nav_html = []
     for key, label, href, icon in nav_items(lang, active, authed, solo):
@@ -139,15 +141,17 @@ def page(
     full_title = f"{title} — CaveMan Drop"
     desc = description or t(lang, "tagline")
     image = og_image or origin + "/og.png"
-    locale = "zh_TW" if lang == ZH else "en_US"
+    locale = "zh_TW" if social_description or lang == ZH else "en_US"
+    card_title = html.escape(f"{social_title or title} — CaveMan Drop")
+    card_desc = html.escape(social_description or desc)
     url_tag = f'<meta property="og:url" content="{html.escape(og_url)}">' if og_url else ""
     meta = f"""<meta name="description" content="{html.escape(desc)}">
 <meta name="theme-color" content="#1565c0" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#002c6a" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="CaveMan Drop">
-<meta property="og:title" content="{html.escape(full_title)}">
-<meta property="og:description" content="{html.escape(desc)}">
+<meta property="og:title" content="{card_title}">
+<meta property="og:description" content="{card_desc}">
 {url_tag}
 <meta property="og:image" content="{html.escape(image)}">
 <meta property="og:image:type" content="image/png">
@@ -156,8 +160,8 @@ def page(
 <meta property="og:image:alt" content="{html.escape(title)}">
 <meta property="og:locale" content="{locale}">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="{html.escape(full_title)}">
-<meta name="twitter:description" content="{html.escape(desc)}">
+<meta name="twitter:title" content="{card_title}">
+<meta name="twitter:description" content="{card_desc}">
 <meta name="twitter:image" content="{html.escape(image)}">"""
     return f"""<!DOCTYPE html>
 <html lang="{html.escape(lang)}" class="mdui-theme-auto" data-lang="{html.escape(lang)}">

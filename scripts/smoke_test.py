@@ -143,7 +143,8 @@ for path in ("/", "/upload", "/login", "/api", "/docs", "/docs/index", "/docs/qu
              "/docs/api", "/docs/limits", "/docs/selfhost", "/f/" + pub_folder, "/nope-404"):
     page_en = c.get(path, headers=EN_IP)
     assert page_en.status_code in (200, 404), (path, page_en.status_code)
-    body = page_en.text
+    # Social previews have their own zh-TW copy even on the English UI.
+    body = re.sub(r'<meta (?:property="og:|name="twitter:)[^>]+>', '', page_en.text)
     for _n in _user_names:          # Chinese folder/file names are the user's, not ours
         body = body.replace(_n, "")
     cjk = set(_CJK.findall(body))
@@ -896,8 +897,9 @@ assert 'property="og:description"' in _folder_html.text
 _fr = c.get(f"/og/f/{_og_folder}.png")
 assert _fr.status_code == 200 and _fr.headers["content-type"] == "image/png"
 assert _Image.open(_io.BytesIO(_fr.content)).size == (1200, 630)
-_home = c.get("/", headers=B)
+_home = TestClient(app).get("/", headers=_bot)
 assert 'property="og:image"' in _home.text and 'property="og:title"' in _home.text
+assert 'property="og:title" content="丟檔案，拿連結。 — CaveMan Drop"' in _home.text
 assert 'name="description"' in _home.text and 'name="twitter:card"' in _home.text
 assert 'property="og:image" content="' in _home.text
 print("OpenGraph cards + meta OK")

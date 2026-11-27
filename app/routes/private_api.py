@@ -472,6 +472,7 @@ async def share_page(request: Request, token: str):
                 if can_view else t(lang, "perm_upload")
             ),
             og_url=f"{base}/s/{token}",
+            social_description=("分享給你的資料夾，可直接檢視與下載。" if can_view else "僅限上傳，只有擁有者看得到內容。"),
             og_image=f"{base}/og/s/{token}.png",
         ),
         headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex"},
