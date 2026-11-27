@@ -8,13 +8,10 @@ instead of a generic logo.
 
 from __future__ import annotations
 
-from urllib.parse import urlparse
-
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from .. import og
-from ..ui import _site_origin
 from .public_api import _folder_gate
 from ..storage import (
     get_private_folders,
@@ -25,10 +22,6 @@ from ..storage import (
 )
 
 router = APIRouter()
-
-
-def _footer() -> str:
-    return urlparse(_site_origin()).netloc or "file.chiuhuang.dev"
 
 
 def _png(data: bytes, cache_control: str = "private, no-store") -> Response:
@@ -55,14 +48,13 @@ def _cache_key(files: list[dict]) -> tuple:
 @router.get("/og.png")
 def site_card():
     # The landing page is public; its card must not summarize unlisted uploads.
-    key = ("site", _footer())
+    key = ("site",)
     png = og.cached(
         key,
         lambda: og.render(
             "丟檔案，拿連結。",
             "免註冊、免安裝，上傳後立刻取得永久連結。",
-            badge="CD",
-            footer=_footer(),
+            folder_icon=False,
             pills=["免註冊", "永久連結", "到期設定"],
         ),
     )
@@ -89,8 +81,6 @@ def folder_card(request: Request, folder_id: str):
             desc,
             stats=_stats(files),
             files=files,
-            badge="folder",
-            footer=_footer(),
         ),
     )
     return _png(png)
@@ -121,8 +111,6 @@ def share_card(token: str):
             desc,
             stats=_stats(files),
             files=files,
-            badge="folder",
-            footer=_footer(),
         ),
     )
     return _png(png)

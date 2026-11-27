@@ -25,7 +25,6 @@ FONT_PATH = os.path.join(os.path.dirname(__file__), "static", "fonts", "NotoSans
 BG = (255, 255, 255)
 INK = (31, 35, 40)
 MUTED = (89, 99, 110)
-FAINT = (139, 148, 158)
 TRACK = (234, 238, 242)
 ACCENT = (21, 101, 192)
 
@@ -249,17 +248,12 @@ def _folder_mark(draw, cx: float, cy: float, s: float, color=(255, 255, 255)) ->
     )
 
 
-def _avatar(draw, box, badge: str) -> None:
+def _folder_avatar(draw, box) -> None:
     x0, y0, x1, y1 = box
     size = x1 - x0
     draw.rounded_rectangle(box, radius=int(size * 0.22), fill=ACCENT)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    if badge == "folder":
-        _folder_mark(draw, cx, cy + 4, size * 0.62)
-    else:
-        f = _font(int(size * 0.34), bold=True)
-        label = _fit(draw, badge, f, size - 24)
-        draw.text((cx, cy + 2), label, font=f, fill=(255, 255, 255), anchor="mm")
+    _folder_mark(draw, cx, cy + 4, size * 0.62)
 
 
 def _pills(draw, labels: list[str], x: float, y: float, max_w: int) -> int:
@@ -303,8 +297,7 @@ def render(
     stats: list[tuple[str, str]] | None = None,
     files: list[dict] | None = None,
     *,
-    badge: str = "folder",
-    footer: str = "file.chiuhuang.dev",
+    folder_icon: bool = True,
     pills: list[str] | None = None,
 ) -> bytes:
     files = list(files or [])
@@ -312,11 +305,12 @@ def render(
     d = ImageDraw.Draw(img)
 
     # App avatar, top right, like a repo's owner avatar.
-    _avatar(d, (940, 62, 1118, 240), badge)
+    if folder_icon:
+        _folder_avatar(d, (940, 62, 1118, 240))
 
     # Name
     x = 80
-    max_w = 830
+    max_w = 830 if folder_icon else W - 2 * x
     f_title = _font(74, bold=True)
     lines = _wrap(d, title, f_title, max_w, 2)
     line_h = 84
@@ -354,8 +348,6 @@ def render(
         d.text((sx, sy), _fit(d, value, f_stat, 250), font=f_stat, fill=INK)
         d.text((sx, sy + 54), _fit(d, label, f_label, 250), font=f_label, fill=MUTED)
         sx += 280
-
-    d.text((W - 80, 492), footer, font=_font(21), fill=FAINT, anchor="rm")
 
     _types_bar(img, type_segments(files), H - 28, 28)
 
