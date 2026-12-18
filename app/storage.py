@@ -15,9 +15,12 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import shutil
+import string
 import threading
 import time
+from urllib.parse import urlparse
 from collections import defaultdict, deque
 from typing import Any
 
@@ -33,6 +36,13 @@ HASH_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 MIN_CODE = 6
 MAX_CODE = 12
 CODE_RE = re.compile(r"^[0-9a-f]{6,64}$")
+# Private capability links live on an obscure per-file subdomain
+# (userc<random>ntent.<parent>) with a random 5-char code in the path, so both
+# the domain and the code have to be guessed before the file_id matters.
+PRIVATE_CODE_LEN = 5
+PRIVATE_INFIX_LEN = 4
+_CODE_ALPHABET = string.ascii_lowercase + string.digits
+PRIVATE_CODE_RE = re.compile(r"^[a-z0-9]{%d}$" % PRIVATE_CODE_LEN)
 _index_lock = threading.Lock()
 
 _upload_log: dict[str, list[float]] = defaultdict(list)
@@ -274,18 +284,30 @@ def listdir_safe(path: str) -> list[str]:
         return []
 
 
-def _load_index() -> dict[str, dict[str, str]]:
+def _load_index() -> dict[str, Any]:
     try:
         with open(_index_path(), encoding="utf-8") as f:
             data = json.load(f)
         codes = {str(k): str(v) for k, v in (data.get("codes") or {}).items()}
         hashes = {str(k): str(v) for k, v in (data.get("hashes") or {}).items()}
+        private_links = {
+            str(k): {"host": str((v or {}).get("host", "")), "code": str((v or {}).get("code", ""))}
+            for k, v in (data.get("private_links") or {}).items()
+        }
+        private_lookup = {
+            str(k): str(v) for k, v in (data.get("private_lookup") or {}).items()
+        }
         if not codes and not hashes:
             raise ValueError
-        return {"codes": codes, "hashes": hashes}
+        return {
+            "codes": codes,
+            "hashes": hashes,
+            "private_links": private_links,
+            "private_lookup": private_lookup,
+        }
     except (OSError, ValueError, AttributeError):
         hashes = _scan_public_hashes()
-        return {"codes": {}, "hashes": hashes}
+        return {"codes": {}, "hashes": hashes, "private_links": {}, "private_lookup": {}}
 
 
 def _save_index(idx: dict[str, dict[str, str]]) -> None:
@@ -337,12 +359,108 @@ def resolve_short_code(code: str) -> str | None:
     return code if len(code) == 64 else None
 
 
+def _random_token(n: int) -> str:
+    return "".join(secrets.choice(_CODE_ALPHABET) for _ in range(n))
+
+
+def private_link(file_id: str, parent_domain: str) -> tuple[str, str]:
+    """Obscure capability link parts for a private file: (host, code).
+
+    The host is userc<random>ntent.<parent_domain> (wildcard DNS makes any
+    such subdomain reach this app) and the code is a random 5 chars. Minted
+    once per file and persisted in the short-code index.
+    """
+    parent_domain = (parent_domain or "").strip().lower().strip(".")
+    if not file_id or not parent_domain:
+        return "", ""
+    with _index_lock:
+        idx = _load_index()
+        hit = idx["private_links"].get(file_id)
+        if hit and hit.get("host") and hit.get("code"):
+            return hit["host"], hit["code"]
+        for _ in range(100):
+            host = f"userc{_random_token(PRIVATE_INFIX_LEN)}ntent.{parent_domain}"
+            code = _random_token(PRIVATE_CODE_LEN)
+            key = f"{host}/{code}"
+            if key in idx["private_lookup"] or code in idx["codes"]:
+                continue
+            idx["private_links"][file_id] = {"host": host, "code": code}
+            idx["private_lookup"][key] = file_id
+            _save_index(idx)
+            return host, code
+    return "", ""
+
+
+def _private_parent_domain() -> str:
+    """Parent domain for obscure private-link subdomains.
+
+    Derived from USERCONTENT_HOST (usercontent.qiuhuang.dev -> qiuhuang.dev),
+    falling back to the public base URL's host. Empty when neither is known.
+    """
+    host = (settings.usercontent_host or "").strip()
+    if not host:
+        host = urlparse(settings.public_base_url or "").netloc
+    host = host.split(":")[0].strip().lower()
+    return host.split(".", 1)[1] if "." in host else ""
+
+
+def private_links_for(file_ids: list[str]) -> dict[str, tuple[str, str]]:
+    """Batch-mint obscure private links: {file_id: (host, code)}."""
+    parent = _private_parent_domain()
+    if not parent:
+        return {}
+    out: dict[str, tuple[str, str]] = {}
+    with _index_lock:
+        idx = _load_index()
+        changed = False
+        for fid in dict.fromkeys(file_ids):
+            if not fid:
+                continue
+            hit = idx["private_links"].get(fid)
+            if hit and hit.get("host") and hit.get("code"):
+                out[fid] = (hit["host"], hit["code"])
+                continue
+            for _ in range(100):
+                host = f"userc{_random_token(PRIVATE_INFIX_LEN)}ntent.{parent}"
+                code = _random_token(PRIVATE_CODE_LEN)
+                key = f"{host}/{code}"
+                if key in idx["private_lookup"] or code in idx["codes"]:
+                    continue
+                idx["private_links"][fid] = {"host": host, "code": code}
+                idx["private_lookup"][key] = fid
+                out[fid] = (host, code)
+                changed = True
+                break
+        if changed:
+            _save_index(idx)
+    return out
+
+
+def resolve_private_link(host: str, code: str) -> str | None:
+    """file_id behind an obscure private link. Host and code must match exactly."""
+    host = (host or "").strip().lower().split(":")[0]
+    code = (code or "").strip().lower()
+    if not host or not PRIVATE_CODE_RE.fullmatch(code):
+        return None
+    with _index_lock:
+        return _load_index()["private_lookup"].get(f"{host}/{code}")
+
+
 def forget_short_code(file_id: str) -> None:
     with _index_lock:
         idx = _load_index()
+        changed = False
         code = idx["hashes"].pop(file_id, None)
         if code and idx["codes"].get(code) == file_id:
             idx["codes"].pop(code, None)
+            changed = True
+        plink = idx["private_links"].pop(file_id, None)
+        if plink:
+            key = f"{plink.get('host', '')}/{plink.get('code', '')}"
+            if idx["private_lookup"].get(key) == file_id:
+                idx["private_lookup"].pop(key, None)
+            changed = True
+        if changed:
             _save_index(idx)
 
 
@@ -636,6 +754,15 @@ def private_files() -> list[dict[str, Any]]:
             }
         )
     files.sort(key=lambda x: x["ctime"], reverse=True)
+    # Obscure-subdomain capability links, minted once per file, so private
+    # listings can copy the short link by default instead of the direct URL.
+    links = private_links_for([f["id"] for f in files])
+    for f in files:
+        hit = links.get(f["id"])
+        if hit:
+            ext = f.get("ext") or ""
+            ext = ext[:32] if re.fullmatch(r"\.[A-Za-z0-9._-]+", ext or "") else ""
+            f["short_url"] = f"https://{hit[0]}/{hit[1]}{ext}"
     return files
 
 

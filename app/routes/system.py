@@ -103,7 +103,10 @@ def _api_payload(request: Request) -> dict:
                     "response. In the default deployment the host is USERCONTENT_HOST "
                     "(usercontent.qiuhuang.dev), not this one — so a link reads "
                     "https://usercontent.qiuhuang.dev/<code>.<ext>. The /usercontent/<code>.<ext> "
-                    "path still works as an alias for links handed out earlier. Append /p "
+                    "path still works as an alias for links handed out earlier. Private uploads "
+                    "instead get a per-file obscure-subdomain link "
+                    "(userc<random>ntent.<domain>/<5-char code>.<ext>, never CDN-cached) "
+                    "returned as short_url. Append /p "
                     "(e.g. /<code>.<ext>/p) or ?preview=1 to preview inline instead of downloading."
                 ),
             },

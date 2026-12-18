@@ -199,8 +199,8 @@
     const dl = f.dl
       || (pub ? (f.folder_id ? `/dl/pub/${f.folder_id}/${f.id}` : `/dl/s/${f.id}`) : `/dl/${f.id}`);
     const pv = pub ? dl + "?preview=1" : `/view/${f.id}`;
-    const copyTarget = pub && f.short_url ? f.short_url : dl;
-    const copyLabel = pub ? S.copyLink : S.directLink;
+    const copyTarget = f.short_url || dl;
+    const copyLabel = f.short_url ? S.copyLink : S.directLink;
     const delUrl = pub ? `/delpub/${f.id}` : `/del/${f.id}`;
     return (
       `<mdui-list-item draggable="true" data-move="${esc(f.id)}"` +
@@ -598,11 +598,25 @@
         }));
         window.toast(S.done);
       } else {
+        // 私人上傳完成也顯示結果卡：短連結（obscure subdomain）+ 直連
+        const out = form.querySelector("[data-upload-result]")
+          || (form.parentElement && form.parentElement.querySelector("[data-upload-result]"));
+        const durl = data.download_url || data.url || `/dl/${data.file_id}`;
+        const share = data.short_url || "";
+        const rows = [];
+        if (share && share !== durl) {
+          rows.push(linkRow(S.rowLink, share,
+            `<mdui-button variant="text" data-copy="${esc(share)}">${esc(S.copy)}</mdui-button>`));
+        }
+        rows.push(linkRow(S.rowDirect, durl,
+          `<mdui-button variant="text" data-preview="${esc(durl)}?preview=1" data-name="${esc(data.filename || file.name)}">${esc(S.preview)}</mdui-button>` +
+          `<mdui-button variant="text" data-copy="${esc(durl)}">${esc(S.copy)}</mdui-button>`));
+        if (out) out.innerHTML = resultCard(S.upDone, data.filename || file.name, stats, rows);
         if (panel) panel.hidden = true;
         insertRow(fileRowHtml({
-          id: data.file_id, name: file.name, bytes: data.size_bytes,
+          id: data.file_id, name: data.filename || file.name, bytes: data.size_bytes,
           ctime: Date.now() / 1000, description: data.description || desc,
-          scope: "private", folder_id: fieldValue(form, "folder_id"),
+          scope: "private", folder_id: fieldValue(form, "folder_id"), short_url: data.short_url,
         }));
         window.toast(S.done);
       }

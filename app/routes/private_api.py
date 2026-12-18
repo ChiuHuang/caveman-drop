@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import mimetypes
 import os
+import re
 import uuid
 from typing import Optional
 
@@ -40,6 +41,7 @@ from ..storage import (
     move_entry,
     payload_path,
     private_files,
+    private_links_for,
     probe_check,
     public_files,
     public_folder_files,
@@ -525,6 +527,7 @@ async def merge_chunks(request: Request, payload: MergePayload):
     cdir = os.path.join(settings.tmp_dir, f"priv_{payload.upload_id}")
     fid, written = assemble_chunks(cdir, payload.total_chunks, None)
     _, ext = os.path.splitext(payload.filename)
+    content_type = mimetypes.guess_type(payload.filename)[0] or "application/octet-stream"
     save_entry(
         settings.upload_dir,
         fid,
@@ -533,11 +536,29 @@ async def merge_chunks(request: Request, payload: MergePayload):
             "ext": ext,
             "folder": folder_id,
             "description": clean_name(payload.description, 200),
-            "content_type": mimetypes.guess_type(payload.filename)[0] or "application/octet-stream",
+            "content_type": content_type,
             "size": written,
         },
     )
-    return {"success": True, "file_id": fid, "size_bytes": written}
+    base = base_url(request)
+    download_url = f"{base}/dl/{fid}"
+    # Obscure-subdomain capability link (userc<random>ntent.<domain>/<5-char
+    # code>.ext), same rows as the public result card: short link + direct.
+    url_ext = ext[:32] if re.fullmatch(r"\.[A-Za-z0-9._-]+", ext or "") else ""
+    hit = private_links_for([fid]).get(fid)
+    short_url = f"https://{hit[0]}/{hit[1]}{url_ext}" if hit else ""
+    return {
+        "success": True,
+        "file_id": fid,
+        "filename": payload.filename,
+        "description": clean_name(payload.description, 200),
+        "size_bytes": written,
+        "content_type": content_type,
+        "short_url": short_url,
+        "url": download_url,
+        "download_url": download_url,
+        "file_api_url": download_url,
+    }
 
 
 @router.get("/api/files")

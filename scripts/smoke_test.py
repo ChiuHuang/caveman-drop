@@ -629,6 +629,28 @@ assert m.json()["success"]
 priv_id = m.json()["file_id"]
 print("chunked upload+merge OK:", total, "chunk(s)")
 
+# private merge returns an obscure-subdomain short link; host AND code must match
+_pshort = m.json()["short_url"]
+assert _pshort.startswith("https://userc") and "ntent.qiuhuang.dev/" in _pshort, _pshort
+_pparts = _urlsplit(_pshort)
+_phost, _ppath = _pparts.netloc, _pparts.path
+assert re.fullmatch(r"/[a-z0-9]{5}\.bin", _ppath), _ppath
+_pget = c.get(_ppath, headers={"Host": _phost, **J})
+assert _pget.status_code == 200 and _pget.content == blob, _pget.status_code
+assert _pget.headers["cache-control"] == "private, no-store"
+_pprev = c.get(_ppath + "/p", headers={"Host": _phost, **J})
+assert _pprev.status_code == 200 and "inline" in _pprev.headers["content-disposition"]
+assert c.get(_ppath, headers={"Host": "usercontent.qiuhuang.dev", **J}).status_code == 404
+_wrong = "/" + ("a" if _ppath[1] != "a" else "b") + _ppath[2:]
+assert c.get(_wrong, headers={"Host": _phost, **J}).status_code == 404
+# the drive listing copies the short link by default for private rows
+assert _pshort in c.get("/", headers=B).text
+# signed-in callers skip the anonymous 90 Mbps pace on public chunks too
+_pc = c.post("/api/public/chunk", headers=J, files={"file_chunk": ("c", b"zz")},
+             data={"upload_id": str(uuid.uuid4()), "index": "0", "filename": "x.bin"})
+assert _pc.json().get("exempt") is True, _pc.json()
+print("private obscure short link + signed-in public exemption OK")
+
 r = c.get("/api/files", headers=J)
 names = [x["name"] for x in r.json()["files"]]
 assert "big.bin" in names

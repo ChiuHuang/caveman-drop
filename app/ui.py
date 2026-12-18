@@ -291,7 +291,7 @@ def _meta_line(f: dict) -> str:
     return " · ".join(html.escape(b) for b in bits if b)
 
 
-def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str) -> str:
+def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str, copy_target: str | None = None) -> str:
     # `bytes` is the authoritative byte count. `size` is a legacy KB value in
     # private/share listings — using it here made multi-thread downloads fetch
     # only size/1024 bytes (one tiny chunk) instead of the whole file.
@@ -302,7 +302,7 @@ def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str) -> str:
         f'<mdui-button-icon slot="end-icon" icon="download" data-mt-download="{html.escape(dl)}"'
         f' data-name="{html.escape(f["name"])}" data-size="{size}"'
         f' title="{html.escape(t(lang, "btn_download"))}"></mdui-button-icon>'
-        f'<mdui-button-icon slot="end-icon" icon="link" data-copy="{html.escape(dl)}"'
+        f'<mdui-button-icon slot="end-icon" icon="link" data-copy="{html.escape(copy_target or dl)}"'
         f' title="{html.escape(copy_label)}"></mdui-button-icon>'
     )
 
@@ -377,7 +377,14 @@ def private_file_rows(
             '<mdui-icon slot="icon" name="description"></mdui-icon>'
             f'<div><div class="fname">{html.escape(f["name"])}</div>'
             f'<div class="fmeta">{_meta_line(f)}</div></div>'
-            + _row_buttons(lang, f, dl, pv, t(lang, "btn_direct_link"))
+            + _row_buttons(
+                lang,
+                f,
+                dl,
+                pv,
+                t(lang, "btn_copy_link") if f.get("short_url") else t(lang, "btn_direct_link"),
+                copy_target=f.get("short_url") or dl,
+            )
             + rename
             + f'<mdui-button-icon slot="end-icon" icon="delete" data-delete="{html.escape(del_url)}"'
             + post

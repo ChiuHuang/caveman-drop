@@ -45,6 +45,7 @@ from ..storage import (
     public_folder_meta,
     public_folder_name,
     public_file_by_id,
+    resolve_private_link,
     resolve_public_folder,
     resolve_short_code,
     save_entry,
@@ -79,12 +80,14 @@ class PublicMergePayload(BaseModel):
 
 
 async def _receive_to_bin(
-    file: UploadFile, ip: str, folder_id: str | None
+    file: UploadFile, ip: str, folder_id: str | None, exempt: bool = False
 ) -> tuple[str, int, bool]:
     """Stream an upload into a temp file, then file it in the bin store by sha256.
 
     Returns (file_id, bytes, already_stored). Identical bytes always get the same
     id and reuse the stored blob, so re-uploading a file never writes a second copy.
+    `exempt` (signed-in caller) skips bandwidth accounting and pacing entirely,
+    mirroring the private chunk endpoint.
     """
     import hashlib
     import uuid
@@ -108,10 +111,11 @@ async def _receive_to_bin(
                     )
                 digest.update(chunk)
                 out.write(chunk)
-                bw_record(ip, folder_id, len(chunk))
-                if written - paced_at >= CHUNK:
-                    await bw_pace(ip, written - paced_at, bw_status(ip, folder_id)["throttle_mbps"])
-                    paced_at = written
+                if not exempt:
+                    bw_record(ip, folder_id, len(chunk))
+                    if written - paced_at >= CHUNK:
+                        await bw_pace(ip, written - paced_at, bw_status(ip, folder_id)["throttle_mbps"])
+                        paced_at = written
         file_id = digest.hexdigest()
         deduped = os.path.exists(bin_path(file_id))
         store_blob(dest, file_id)
@@ -230,7 +234,9 @@ async def public_upload(
 
     original_name = os.path.basename(file.filename or "unnamed") or "unnamed"
     meta = _file_meta(original_name, 0, description or "")
-    fid, written, deduped = await _receive_to_bin(file, ip, None)
+    fid, written, deduped = await _receive_to_bin(
+        file, ip, None, exempt=bool(request.session.get("auth"))
+    )
     meta["size"] = written
     meta["content_type"] = file.content_type or meta["content_type"]
     save_entry(settings.single_dir, fid, meta)
@@ -275,7 +281,9 @@ async def _upload_to_folder(
 
         original_name = os.path.basename(file.filename or "unnamed") or "unnamed"
         meta = _file_meta(original_name, 0, description or "")
-        fid, written, deduped = await _receive_to_bin(file, ip, folder_id)
+        fid, written, deduped = await _receive_to_bin(
+            file, ip, folder_id, exempt=bool(request.session.get("auth"))
+        )
         meta["size"] = written
         meta["content_type"] = file.content_type or meta["content_type"]
         save_entry(fdir, fid, meta)
@@ -362,6 +370,10 @@ async def public_chunk(
     cdir = chunk_dir("pub", upload_id)
     with open(os.path.join(cdir, f"part_{index}"), "wb") as f:
         f.write(data)
+    if request.session.get("auth"):
+        # Signed-in callers are exempt from the anonymous bandwidth throttle,
+        # mirroring the private chunk endpoint — no 90 Mbps cap for the owner.
+        return {"ok": True, "throttled": False, "threads": 16, "throttle_mbps": None, "exempt": True}
     bw_record(ip, None, len(data))
     status = bw_status(ip)
     await bw_pace(ip, len(data), status["throttle_mbps"])
@@ -409,7 +421,8 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
         async with folder_lock(folder_id):
             fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size)
             save_entry(fdir, fid, {**entry, "size": written})
-            bw_record(ip, folder_id, written)
+            if not request.session.get("auth"):
+                bw_record(ip, folder_id, written)
         download_url = f"{base}/dl/pub/{folder_id}/{fid}"
         folder_url = f"{base}/f/{folder_id}"
         return {
@@ -432,7 +445,8 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
 
     fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size)
     save_entry(settings.single_dir, fid, {**entry, "size": written})
-    bw_record(ip, None, written)
+    if not request.session.get("auth"):
+        bw_record(ip, None, written)
     download_url = f"{base}/dl/s/{fid}"
     return {
         "success": True,
@@ -449,30 +463,47 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
 
 
 async def _serve_short_code(request: Request, code: str, preview: bool = False):
-    """Serve a public file by short code (`<code>[.<ext>]`), preview or download.
+    """Serve a file by short code (`<code>[.<ext>]`), preview or download.
 
-    The code is the shortest unique prefix of the file's sha256, so the URL is
-    stable forever and safe to cache at a CDN (immutable Cache-Control).
-    Public files only — private entries never resolve here.
+    Public files resolve by the shortest unique prefix of the file's sha256
+    and get immutable Cache-Control, so a CDN can hold them forever. Failing
+    that, a private capability link resolves only when BOTH its obscure
+    subdomain (userc<random>ntent.<domain>) and its random 5-char code match
+    the ones minted for that file; those responses are never CDN-cached.
     """
     stem = code.rsplit(".", 1)[0] if "." in code else code
     file_id = resolve_short_code(stem)
-    if not file_id:
-        raise HTTPException(404, "Not found")
-    found = public_file_by_id(file_id)
-    if found is None:
-        raise HTTPException(404, "Not found")
-    dirname, meta = found
-    path = payload_path(file_id, dirname, meta.get("ext", ""))
-    ctype = meta.get("content_type") if preview else None
-    return stream_download(
-        request,
-        path,
-        meta.get("filename", file_id),
-        inline=preview,
-        content_type=ctype,
-        cache=True,
-    )
+    found = public_file_by_id(file_id) if file_id else None
+    if found is not None:
+        dirname, meta = found
+        path = payload_path(file_id, dirname, meta.get("ext", ""))
+        ctype = meta.get("content_type") if preview else None
+        return stream_download(
+            request,
+            path,
+            meta.get("filename", file_id),
+            inline=preview,
+            content_type=ctype,
+            cache=True,
+        )
+    pfid = resolve_private_link(request.headers.get("host", ""), stem)
+    if pfid:
+        meta = entry_meta(settings.upload_dir, pfid)
+        if meta is not None:
+            path = payload_path(pfid, settings.upload_dir, meta.get("ext", ""))
+            if os.path.exists(path):
+                resp = stream_download(
+                    request,
+                    path,
+                    meta.get("filename", pfid),
+                    inline=preview,
+                    content_type=meta.get("content_type") if preview else None,
+                    cache=False,
+                )
+                resp.headers["Cache-Control"] = "private, no-store"
+                resp.headers["X-Robots-Tag"] = "noindex"
+                return resp
+    raise HTTPException(404, "Not found")
 
 
 @router.get("/usercontent/{code}")
