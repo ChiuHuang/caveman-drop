@@ -690,14 +690,30 @@
     dlg.open = true;
   }
 
-  // ---- 預覽：對話框內嵌 iframe ----
+  // ---- 預覽：影片/音訊用原生播放器（Range seeking 較穩），其餘 iframe ----
+  const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|ogv|ts|mts|m2ts)$/i;
+  const AUDIO_EXT = /\.(mp3|wav|flac|m4a|ogg|oga|opus)$/i;
   function preview(url, name) {
     const dlg = document.createElement("mdui-dialog");
     dlg.setAttribute("headline", S.previewTitle + name);
-    dlg.innerHTML = `<iframe src="${url}" style="width:100%;height:60vh;border:0;border-radius:8px" title="preview"></iframe>
+    const path = String(name || url).split(/[?#]/)[0];
+    let media;
+    if (VIDEO_EXT.test(path)) {
+      media = `<video controls playsinline preload="metadata" src="${esc(url)}" style="width:100%;max-height:60vh;background:#000;border-radius:8px"></video>`;
+    } else if (AUDIO_EXT.test(path)) {
+      media = `<audio controls preload="metadata" src="${esc(url)}" style="width:100%"></audio>`;
+    } else {
+      media = `<iframe src="${esc(url)}" style="width:100%;height:60vh;border:0;border-radius:8px" title="preview"></iframe>`;
+    }
+    dlg.innerHTML = `${media}
       <mdui-button slot="action" variant="text">${esc(S.close)}</mdui-button>`;
     document.body.appendChild(dlg);
-    dlg.querySelector("mdui-button").addEventListener("click", () => { dlg.open = false; setTimeout(() => dlg.remove(), 300); });
+    const stopMedia = () => {
+      const el = dlg.querySelector("video, audio");
+      if (el) { try { el.pause(); el.removeAttribute("src"); el.load(); } catch (e) { /* already gone */ } }
+    };
+    dlg.addEventListener("closed", stopMedia);
+    dlg.querySelector("mdui-button").addEventListener("click", () => { stopMedia(); dlg.open = false; setTimeout(() => dlg.remove(), 300); });
     dlg.open = true;
   }
 

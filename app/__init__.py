@@ -70,12 +70,23 @@ def create_app() -> FastAPI:
     # Root-level short links last: /<code>.<ext> is a valid download URL but
     # every dotted literal (/llms.txt, …) must keep its exact-route
     # precedence. Non-hex stems (favicon.ico, robots.txt) 404 in the resolver.
+    # The /p variants preview inline (same as ?preview=1) and give caches a
+    # distinct URL from the attachment download, e.g. /55acc8.mp4/p.
+    async def _short_preview(request: Request, code: str, ext: str = ""):
+        return await public_api.short_link(request, code, ext, True)
+
+    app.get("/{code}.{ext}/p")(_short_preview)
+    app.head("/{code}.{ext}/p")(_short_preview)
+    app.get("/{code}/p")(_short_preview)
+    app.head("/{code}/p")(_short_preview)
     app.get("/{code}.{ext}")(public_api.short_link)
+    app.head("/{code}.{ext}")(public_api.short_link)
 
     async def _short_no_ext(request: Request, code: str, preview: bool = False):
         return await public_api.short_link(request, code, "", preview)
 
     app.get("/{code}")(_short_no_ext)
+    app.head("/{code}")(_short_no_ext)
 
     @app.exception_handler(404)
     async def not_found(request: Request, _exc: Exception):

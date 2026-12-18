@@ -381,6 +381,7 @@ async def share_merge_chunks(request: Request, payload: ShareMergePayload):
 
 
 @router.get("/dl/sh/{token}/{file_id}")
+@router.head("/dl/sh/{token}/{file_id}")
 async def share_download(request: Request, token: str, file_id: str, preview: bool = False):
     import mimetypes as _mime
 
@@ -665,6 +666,7 @@ async def delpub_folder(request: Request, folder_id: str):
 
 
 @router.get("/dl/{file_id}")
+@router.head("/dl/{file_id}")
 async def download(request: Request, file_id: str, preview: bool = False):
     meta = entry_meta(settings.upload_dir, file_id)
     if meta is None:
@@ -675,6 +677,7 @@ async def download(request: Request, file_id: str, preview: bool = False):
 
 
 @router.get("/view/{file_id}")
+@router.head("/view/{file_id}")
 async def view_file(file_id: str):
     meta = entry_meta(settings.upload_dir, file_id)
     if meta is None:

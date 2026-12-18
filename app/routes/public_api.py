@@ -448,13 +448,12 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
     }
 
 
-@router.get("/usercontent/{code}")
-async def usercontent(request: Request, code: str, preview: bool = False):
-    """Short catbox-style download path: /usercontent/<6-or-more chars>.<ext>.
+async def _serve_short_code(request: Request, code: str, preview: bool = False):
+    """Serve a public file by short code (`<code>[.<ext>]`), preview or download.
 
     The code is the shortest unique prefix of the file's sha256, so the URL is
     stable forever and safe to cache at a CDN (immutable Cache-Control).
-    Public files only —private entries never resolve here.
+    Public files only — private entries never resolve here.
     """
     stem = code.rsplit(".", 1)[0] if "." in code else code
     file_id = resolve_short_code(stem)
@@ -474,6 +473,24 @@ async def usercontent(request: Request, code: str, preview: bool = False):
         content_type=ctype,
         cache=True,
     )
+
+
+@router.get("/usercontent/{code}")
+@router.head("/usercontent/{code}")
+async def usercontent(request: Request, code: str, preview: bool = False):
+    """Short catbox-style download path: /usercontent/<6-or-more chars>.<ext>.
+
+    `?preview=1` and the `/p` suffix (`/usercontent/<code>.<ext>/p`) both
+    preview inline; the download URL itself stays an attachment.
+    """
+    return await _serve_short_code(request, code, preview)
+
+
+@router.get("/usercontent/{code}/p")
+@router.head("/usercontent/{code}/p")
+async def usercontent_preview(request: Request, code: str):
+    """Preview alias: /usercontent/<code>.<ext>/p == ?preview=1 (inline)."""
+    return await _serve_short_code(request, code, True)
 
 
 @router.get("/api/public/single/{file_id}")
@@ -517,6 +534,7 @@ async def public_single_api(request: Request, file_id: str):
 
 
 @router.get("/dl/s/{file_id}")
+@router.head("/dl/s/{file_id}")
 async def public_single_download(request: Request, file_id: str, preview: bool = False):
     try:
         meta = single_meta(file_id)
@@ -640,6 +658,7 @@ async def public_folder_api(request: Request, folder_id: str):
 
 
 @router.get("/dl/pub/{folder_id}/{file_id}")
+@router.head("/dl/pub/{folder_id}/{file_id}")
 async def public_download(request: Request, folder_id: str, file_id: str, preview: bool = False):
     gate = _folder_gate(request, folder_id)
     if not gate["can_read"]:
@@ -874,22 +893,11 @@ async def short_link(request: Request, code: str, ext: str, preview: bool = Fals
     NOTE: not under @router — create_app registers this LAST, after every
     router, so dotted literals like /llms.txt keep their exact-route
     precedence and nothing else gets shadowed.
+
+    The `/<code>.<ext>/p` and `/<code>/p` routes (registered next to this one
+    in create_app) call this with preview=True, so the short link previews
+    inline without a query string.
     """
-    file_id = resolve_short_code(code)
-    if not file_id:
-        raise HTTPException(404, "Not found")
-    found = public_file_by_id(file_id)
-    if found is None:
-        raise HTTPException(404, "Not found")
-    dirname, meta = found
-    path = payload_path(file_id, dirname, meta.get("ext", ""))
-    ctype = meta.get("content_type") if preview else None
-    return stream_download(
-        request,
-        path,
-        meta.get("filename", file_id),
-        inline=preview,
-        content_type=ctype,
-        cache=True,
-    )
+    _ = ext  # the extension is decorative; the code identifies the file
+    return await _serve_short_code(request, code, preview)
 

@@ -226,6 +226,39 @@ assert rt.status_code == 200 and rt.content == b"hi caveman", rt.status_code
 assert "attachment" in rt.headers["content-disposition"]
 assert rt.headers["cache-control"] == "public, max-age=31536000, immutable"
 assert c.get(f"/{code}", headers=J).content == b"hi caveman"
+# /p suffix previews inline, same as ?preview=1, on root and /usercontent forms
+for _purl in (f"/{code}.txt/p", f"/usercontent/{code}.txt/p", f"/{code}/p", f"/usercontent/{code}/p"):
+    _pv = c.get(_purl, headers=J)
+    assert _pv.status_code == 200 and _pv.content == b"hi caveman", (_purl, _pv.status_code)
+    assert "inline" in _pv.headers["content-disposition"], (_purl, _pv.headers)
+    assert _pv.headers["content-type"].startswith("text/plain")
+    assert _pv.headers["cache-control"] == "public, max-age=31536000, immutable"
+_qpv = c.get(f"/{code}.txt?preview=1", headers=J)
+assert "inline" in _qpv.headers["content-disposition"]
+# ranges browsers use for video seeking: suffix, open-ended, unsatisfiable, multi
+_suf = c.get(f"/{code}.txt/p", headers={**J, "Range": "bytes=-4"})
+assert _suf.status_code == 206 and _suf.content == b"eman", (_suf.status_code, _suf.content)
+assert _suf.headers["content-range"] == "bytes 6-9/10"
+_oe = c.get(f"/{code}.txt/p", headers={**J, "Range": "bytes=6-"})
+assert _oe.status_code == 206 and _oe.content == b"eman"
+assert c.get(f"/{code}.txt/p", headers={**J, "Range": "bytes=999-1000"}).status_code == 416
+_mu = c.get(f"/{code}.txt/p", headers={**J, "Range": "bytes=0-1,4-5"})
+assert _mu.status_code == 206 and b"hi" in _mu.content and b"av" in _mu.content
+_head = c.head(f"/{code}.txt/p", headers=J)
+assert _head.status_code == 200 and _head.headers["content-length"] == "10" and _head.content == b""
+_etag = _pv.headers.get("etag")
+assert _etag
+_ir = c.get(f"/{code}.txt/p", headers={**J, "Range": "bytes=2-5", "If-Range": _etag})
+assert _ir.status_code == 206 and _ir.content == b"hi caveman"[2:6]
+_ir_bad = c.get(f"/{code}.txt/p", headers={**J, "Range": "bytes=2-5", "If-Range": '"stale"'})
+assert _ir_bad.status_code == 200 and _ir_bad.content == b"hi caveman"
+# preview of a video type gets a playable content type even though bytes are fake
+from urllib.parse import urlsplit as _urlsplit
+_vup = c.post("/api/public/upload", headers=J, files={"file": ("clip.mkv", b"fake matroska bytes")})
+_vpath = _urlsplit(_vup.json()["short_url"]).path
+_vpv = c.get(_vpath + "/p", headers=J)
+assert _vpv.status_code == 200 and _vpv.headers["content-type"].startswith("video/x-matroska"), _vpv.headers
+assert "inline" in _vpv.headers["content-disposition"]
 assert c.get("/favicon.ico", headers=J).status_code == 404, "non-hex stems must 404"
 assert c.get("/robots.txt", headers=J).status_code == 404
 # a 6-char clash between two different files pushes the newcomer to 7 chars

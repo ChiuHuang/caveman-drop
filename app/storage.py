@@ -12,17 +12,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import mimetypes
 import os
 import re
 import shutil
 import threading
 import time
-from urllib.parse import quote
 from collections import defaultdict, deque
 from typing import Any
 
 from fastapi import HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from .config import settings
 
@@ -639,18 +639,47 @@ def private_files() -> list[dict[str, Any]]:
     return files
 
 
-def _disposition(fname: str, inline: bool) -> str:
-    """RFC 5987 Content-Disposition.
+# Media types browsers reliably play inline. Used when an upload's stored
+# type is missing/generic, which otherwise makes <video> refuse to play.
+_INLINE_TYPES = {
+    ".3gp": "video/3gpp",
+    ".avi": "video/x-msvideo",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".m4v": "video/mp4",
+    ".mkv": "video/x-matroska",
+    ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg",
+    ".mp4": "video/mp4",
+    ".oga": "audio/ogg",
+    ".ogg": "audio/ogg",
+    ".ogv": "video/ogg",
+    ".opus": "audio/opus",
+    ".wav": "audio/wav",
+    ".webm": "video/webm",
+}
 
-    Starlette encodes headers latin-1, so a raw filename with Chinese or any
-    non-latin-1 character would raise UnicodeEncodeError. ASCII names stay
-    plain; anything else gets a safe ASCII fallback plus `filename*=UTF-8''`.
-    """
-    kind = "inline" if inline else "attachment"
-    if fname.isascii() and '"' not in fname:
-        return f'{kind}; filename="{fname}"'
-    fallback = fname.encode("ascii", "ignore").decode().replace('"', "").strip() or "file"
-    return f'{kind}; filename="{fallback}"; filename*=UTF-8\'\'{quote(fname)}'
+
+def _media_type(fname: str, path: str, content_type: str | None, inline: bool) -> str:
+    candidate = (content_type or "").split(";")[0].strip().lower()
+    if not inline:
+        return candidate or "application/octet-stream"
+    if candidate and candidate != "application/octet-stream":
+        return candidate
+    ext = os.path.splitext(fname or path)[1].lower()
+    return (
+        _INLINE_TYPES.get(ext)
+        or mimetypes.guess_type(fname)[0]
+        or mimetypes.guess_type(path)[0]
+        or candidate
+        or "application/octet-stream"
+    )
+
+
+class _FastFileResponse(FileResponse):
+    """FileResponse with download-sized chunks instead of Starlette's 64 KiB."""
+
+    chunk_size = 512 * 1024
 
 
 def stream_download(
@@ -660,72 +689,31 @@ def stream_download(
     inline: bool = False,
     content_type: str | None = None,
     cache: bool = False,
-) -> StreamingResponse:
+) -> FileResponse:
     """Range-aware download. `inline=True` renders in-browser (preview).
 
-    `cache=True` marks the response immutable (content-addressed URLs), so a CDN
-    in front of the server can hold it for a year.
+    Starlette's FileResponse does the heavy lifting: single, suffix and
+    multi-range requests, HEAD, ETag/Last-Modified and If-Range, all streamed
+    asynchronously in large chunks instead of blocking the event loop on sync
+    reads. `cache=True` marks the response immutable (content-addressed URLs),
+    so a CDN in front of the server can hold it for a year.
     """
+    _ = request  # kept for the call sites; FileResponse reads Range itself
     fname = str(fname or "file")
-    if not os.path.exists(path):
-        raise HTTPException(404)
-    file_size = os.path.getsize(path)
-    media = content_type or "application/octet-stream"
-    disposition = _disposition(fname, inline)
-    rng = request.headers.get("range")
-    immutable = {"Cache-Control": "public, max-age=31536000, immutable"} if cache else {}
-
-    if not rng:
-        def streamer():
-            with open(path, "rb") as f:
-                while True:
-                    chunk = f.read(512 * 1024)
-                    if not chunk:
-                        break
-                    yield chunk
-
-        return StreamingResponse(
-            streamer(),
-            media_type=media,
-            headers={
-                "Content-Disposition": disposition,
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(file_size),
-                **immutable,
-            },
-        )
-
     try:
-        s, e = rng.replace("bytes=", "").split("-")
-        start = int(s)
-        end = int(e) if e else file_size - 1
-    except Exception:
-        raise HTTPException(400)
-    end = min(end, file_size - 1)
-    length = end - start + 1
-
-    def ranged():
-        with open(path, "rb") as f:
-            f.seek(start)
-            rem = length
-            while rem > 0:
-                chunk = f.read(min(512 * 1024, rem))
-                if not chunk:
-                    break
-                rem -= len(chunk)
-                yield chunk
-
-    return StreamingResponse(
-        ranged(),
-        status_code=206,
-        media_type=media,
-        headers={
-            "Content-Range": f"bytes {start}-{end}/{file_size}",
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(length),
-            "Content-Disposition": disposition,
-            **immutable,
-        },
+        stat_result = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(404)
+    headers = {}
+    if cache:
+        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return _FastFileResponse(
+        path,
+        media_type=_media_type(fname, path, content_type, inline),
+        filename=fname,
+        content_disposition_type="inline" if inline else "attachment",
+        headers=headers,
+        stat_result=stat_result,
     )
 
 
