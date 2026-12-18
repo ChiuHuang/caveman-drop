@@ -446,6 +446,73 @@ def resolve_private_link(host: str, code: str) -> str | None:
         return _load_index()["private_lookup"].get(f"{host}/{code}")
 
 
+# ---- hash-claim dedupe: prove possession of one random slice, reuse the blob ----
+_claims: dict[str, dict[str, Any]] = {}
+_claims_lock = threading.Lock()
+CLAIM_TTL = 600
+CLAIM_MAX = 1024 * 1024
+
+
+def _claims_prune(now: float) -> None:
+    for cid in [c for c, v in _claims.items() if v["exp"] < now]:
+        _claims.pop(cid, None)
+
+
+def begin_claim(sha256: str, size: int) -> dict[str, Any] | None:
+    """Start a dedupe claim if the blob is already stored.
+
+    Picks a random byte range the client must prove it possesses, so knowing
+    the hash alone (e.g. from a listing) is not enough to claim the link.
+    """
+    if not HASH_ID_RE.fullmatch(sha256 or "") or size < 0:
+        return None
+    try:
+        if os.path.getsize(bin_path(sha256)) != size:
+            return None
+    except OSError:
+        return None
+    length = min(size, CLAIM_MAX)
+    offset = secrets.randbelow(size - length + 1) if size > length else 0
+    claim_id = secrets.token_urlsafe(24)
+    now = time.time()
+    with _claims_lock:
+        _claims_prune(now)
+        _claims[claim_id] = {
+            "sha": sha256, "size": size, "offset": offset, "length": length,
+            "exp": now + CLAIM_TTL, "verified": False,
+        }
+    return {"claim_id": claim_id, "offset": offset, "length": length}
+
+
+def claim_prove(claim_id: str, data: bytes) -> bool:
+    """Verify the client's slice matches the stored blob at the challenged range."""
+    with _claims_lock:
+        c = _claims.get(claim_id)
+    if not c or c["exp"] < time.time() or len(data) != c["length"]:
+        return False
+    try:
+        with open(bin_path(c["sha"]), "rb") as f:
+            f.seek(c["offset"])
+            stored = f.read(c["length"])
+    except OSError:
+        return False
+    if not secrets.compare_digest(stored, data):
+        return False
+    with _claims_lock:
+        if claim_id in _claims:
+            _claims[claim_id]["verified"] = True
+    return True
+
+
+def claim_take(claim_id: str, sha256: str) -> int | None:
+    """Consume a verified claim (single-use); returns the blob size or None."""
+    with _claims_lock:
+        c = _claims.pop(claim_id, None)
+    if not c or c["exp"] < time.time() or not c["verified"] or c["sha"] != (sha256 or ""):
+        return None
+    return int(c["size"])
+
+
 def forget_short_code(file_id: str) -> None:
     with _index_lock:
         idx = _load_index()

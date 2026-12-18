@@ -651,6 +651,37 @@ _pc = c.post("/api/public/chunk", headers=J, files={"file_chunk": ("c", b"zz")},
 assert _pc.json().get("exempt") is True, _pc.json()
 print("private obscure short link + signed-in public exemption OK")
 
+# --- hash-claim dedupe: check -> random slice proof -> merge reuses the link ---
+import hashlib as _hl
+_claim_bytes = b"claimable content " * 1000
+_csha = _hl.sha256(_claim_bytes).hexdigest()
+_first = c.post("/api/public/upload", headers=J, files={"file": ("claim.txt", _claim_bytes)})
+assert _first.json()["file_id"] == _csha
+_chk = c.post("/api/public/check_hash", headers=J, json={"sha256": _csha, "size": len(_claim_bytes)})
+assert _chk.json()["exists"] is True, _chk.json()
+_o, _l, _cid = _chk.json()["offset"], _chk.json()["length"], _chk.json()["claim_id"]
+_bad = c.post("/api/claim_proof", data={"claim_id": _cid}, files={"file_chunk": ("c", b"x" * _l)})
+assert _bad.status_code == 403 and _bad.json()["ok"] is False
+_good = c.post("/api/claim_proof", data={"claim_id": _cid}, files={"file_chunk": ("c", _claim_bytes[_o:_o + _l])})
+assert _good.json()["ok"] is True
+_cm = c.post("/api/public/merge_chunks", headers=J, json={"sha256": _csha, "claim_id": _cid, "filename": "claim-again.txt"})
+assert _cm.status_code == 200 and _cm.json()["file_id"] == _csha and _cm.json()["deduplicated"] is True, _cm.text
+assert _cm.json()["short_url"] == _first.json()["short_url"]
+_cm2 = c.post("/api/public/merge_chunks", headers=J, json={"sha256": _csha, "claim_id": _cid, "filename": "twice.txt"})
+assert _cm2.status_code == 403  # single-use
+assert c.post("/api/public/check_hash", headers=J,
+              json={"sha256": _hl.sha256(b"nope").hexdigest(), "size": 4}).json()["exists"] is False
+# private claim (authed): same blob claimed into the private drive
+_pchk = c.post("/api/check_hash", headers=J, json={"sha256": _csha, "size": len(_claim_bytes)})
+assert _pchk.json()["exists"] is True, _pchk.json()
+_po, _pl, _pcid = _pchk.json()["offset"], _pchk.json()["length"], _pchk.json()["claim_id"]
+assert c.post("/api/claim_proof", data={"claim_id": _pcid},
+              files={"file_chunk": ("c", _claim_bytes[_po:_po + _pl])}).json()["ok"] is True
+_pm = c.post("/api/merge_chunks", headers=J, json={"sha256": _csha, "claim_id": _pcid, "filename": "claim-priv.txt"})
+assert _pm.status_code == 200 and _pm.json()["file_id"] == _csha and _pm.json()["deduplicated"] is True, _pm.text
+assert _pm.json()["short_url"].startswith("https://userc")
+print("hash-claim dedupe OK")
+
 r = c.get("/api/files", headers=J)
 names = [x["name"] for x in r.json()["files"]]
 assert "big.bin" in names

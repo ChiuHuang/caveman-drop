@@ -18,7 +18,7 @@ from typing import Optional
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from ..config import settings
@@ -27,7 +27,10 @@ from ..storage import (
     MAX_CHUNK_BYTES,
     PERMS,
     assemble_chunks,
+    begin_claim,
     bin_path,
+    claim_prove,
+    claim_take,
     bw_pace,
     bw_record,
     bw_status,
@@ -72,11 +75,19 @@ router = APIRouter()
 
 
 class PublicMergePayload(BaseModel):
-    upload_id: str
+    upload_id: Optional[str] = None
     filename: str
-    total_chunks: int
+    total_chunks: Optional[int] = None
     folder: Optional[str] = None
     description: str = ""
+    # Hash-claim fast path: verified claim_id + sha256 instead of chunks.
+    sha256: Optional[str] = None
+    claim_id: Optional[str] = None
+
+
+class HashCheckPayload(BaseModel):
+    sha256: str
+    size: int
 
 
 async def _receive_to_bin(
@@ -381,6 +392,27 @@ async def public_chunk(
     return {"ok": True, **status}
 
 
+@router.post("/api/public/check_hash")
+async def public_check_hash(payload: HashCheckPayload):
+    """Dedupe probe: does the content-addressed store already hold this sha256?
+
+    On a hit the server returns a random byte range; the client proves
+    possession by uploading that slice to /api/claim_proof, then merges with
+    the claim_id instead of re-uploading the whole file.
+    """
+    resp = begin_claim(payload.sha256, int(payload.size))
+    return {"exists": resp is not None, **(resp or {})}
+
+
+@router.post("/api/claim_proof")
+async def claim_proof(claim_id: str = Form(...), file_chunk: UploadFile = File(...)):
+    """Verify the challenged slice against the stored blob (see check_hash)."""
+    data = await file_chunk.read()
+    await file_chunk.close()
+    ok = claim_prove(claim_id, data)
+    return JSONResponse({"ok": ok}, status_code=200 if ok else 403)
+
+
 @router.post("/api/public/merge_chunks")
 async def public_merge_chunks(request: Request, payload: PublicMergePayload):
     """Assemble a public chunked upload. No folder = single direct file.
@@ -390,7 +422,15 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
     """
     ip = client_ip(request)
     check_rate_limit(ip)
-    validate_upload_id(payload.upload_id)
+    claimed_size: int | None = None
+    if payload.claim_id:
+        claimed_size = claim_take(payload.claim_id, payload.sha256 or "")
+        if claimed_size is None:
+            raise HTTPException(403, "Invalid or expired claim")
+    elif not payload.upload_id or not payload.total_chunks:
+        raise HTTPException(400, "Provide upload_id + total_chunks, or a verified claim")
+    else:
+        validate_upload_id(payload.upload_id)
 
     original_name = os.path.basename(payload.filename or "unnamed") or "unnamed"
     _, ext = os.path.splitext(original_name)
@@ -419,7 +459,10 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
         if not os.path.isdir(fdir):
             raise HTTPException(404, "Folder not found")
         async with folder_lock(folder_id):
-            fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size)
+            if claimed_size is not None:
+                fid, written = payload.sha256, claimed_size
+            else:
+                fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size)
             save_entry(fdir, fid, {**entry, "size": written})
             if not request.session.get("auth"):
                 bw_record(ip, folder_id, written)
@@ -434,6 +477,7 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
             "description": description,
             "size_bytes": written,
             "content_type": content_type,
+            "deduplicated": claimed_size is not None,
             "short_url": _short_url(base, fid, ext),
             "url": download_url,
             "download_url": download_url,
@@ -443,7 +487,10 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
             "file_api_url": f"{base}/api/public/file/{folder_id}/{fid}",
         }
 
-    fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size)
+    if claimed_size is not None:
+        fid, written = payload.sha256, claimed_size
+    else:
+        fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size)
     save_entry(settings.single_dir, fid, {**entry, "size": written})
     if not request.session.get("auth"):
         bw_record(ip, None, written)
@@ -455,6 +502,7 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
         "description": description,
         "size_bytes": written,
         "content_type": content_type,
+        "deduplicated": claimed_size is not None,
         "short_url": _short_url(base, fid, ext),
         "url": download_url,
         "download_url": download_url,

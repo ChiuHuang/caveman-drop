@@ -18,7 +18,9 @@ from ..negotiation import wants_html
 from ..storage import (
     MAX_CHUNK_BYTES,
     assemble_chunks,
+    begin_claim,
     bin_path,
+    claim_take,
     bw_pace,
     bw_record,
     bw_status,
@@ -71,11 +73,23 @@ router = APIRouter()
 
 
 class MergePayload(BaseModel):
-    upload_id: str
+    upload_id: Optional[str] = None
     filename: str
-    total_chunks: int
+    total_chunks: Optional[int] = None
     folder_id: Optional[str] = None
     description: str = ""
+    # Hash-claim fast path: verified claim_id + sha256 instead of chunks.
+    sha256: Optional[str] = None
+    claim_id: Optional[str] = None
+
+
+class HashCheckPayload(BaseModel):
+    sha256: str
+    size: int
+
+
+class ShareHashCheckPayload(HashCheckPayload):
+    token: str
 
 
 class MkdirPayload(BaseModel):
@@ -104,10 +118,12 @@ class SharePayload(BaseModel):
 
 
 class ShareMergePayload(BaseModel):
-    upload_id: str
+    upload_id: Optional[str] = None
     filename: str
-    total_chunks: int
+    total_chunks: Optional[int] = None
     token: str
+    sha256: Optional[str] = None
+    claim_id: Optional[str] = None
 
 
 class MovePayload(BaseModel):
@@ -356,10 +372,21 @@ async def share_merge_chunks(request: Request, payload: ShareMergePayload):
         raise HTTPException(404, "Folder not found")
     ip = client_ip(request)
     check_rate_limit(ip)
-    validate_upload_id(payload.upload_id)
+    claimed_size: int | None = None
+    if payload.claim_id:
+        claimed_size = claim_take(payload.claim_id, payload.sha256 or "")
+        if claimed_size is None:
+            raise HTTPException(403, "Invalid or expired claim")
+    elif not payload.upload_id or not payload.total_chunks:
+        raise HTTPException(400, "Provide upload_id + total_chunks, or a verified claim")
+    else:
+        validate_upload_id(payload.upload_id)
     _, ext = _os.path.splitext(payload.filename)
-    cdir = _os.path.join(settings.tmp_dir, f"pub_{payload.upload_id}")
-    fid, written = assemble_chunks(cdir, payload.total_chunks, None)
+    if claimed_size is not None:
+        fid, written = payload.sha256, claimed_size
+    else:
+        cdir = _os.path.join(settings.tmp_dir, f"pub_{payload.upload_id}")
+        fid, written = assemble_chunks(cdir, payload.total_chunks, None)
     content_type = _mime.guess_type(payload.filename)[0] or "application/octet-stream"
     save_entry(
         settings.upload_dir,
@@ -376,6 +403,7 @@ async def share_merge_chunks(request: Request, payload: ShareMergePayload):
         "filename": payload.filename,
         "size_bytes": written,
         "content_type": content_type,
+        "deduplicated": claimed_size is not None,
         "url": download_url,
         "download_url": download_url,
         "file_api_url": download_url,
@@ -515,17 +543,50 @@ async def upload_chunk(
     return {"ok": True, **status}
 
 
+@router.post("/api/check_hash")
+async def private_check_hash(request: Request, payload: HashCheckPayload):
+    """Dedupe probe for private uploads (auth required). See /api/public/check_hash."""
+    _check_private(request)
+    resp = begin_claim(payload.sha256, int(payload.size))
+    return {"exists": resp is not None, **(resp or {})}
+
+
+@router.post("/api/share/check_hash")
+async def share_check_hash(payload: ShareHashCheckPayload):
+    """Dedupe probe for uploads through a share link (upload-capable tokens only)."""
+    share = get_share(payload.token)
+    if not share:
+        raise HTTPException(404, "Share not found")
+    if share.get("mode") not in ("upload", "both"):
+        raise HTTPException(403, "This link does not allow uploads")
+    if share["folder_id"] not in get_private_folders():
+        raise HTTPException(404, "Folder not found")
+    resp = begin_claim(payload.sha256, int(payload.size))
+    return {"exists": resp is not None, **(resp or {})}
+
+
 @router.post("/api/merge_chunks")
 async def merge_chunks(request: Request, payload: MergePayload):
     _check_private(request)
-    validate_upload_id(payload.upload_id)
+    claimed_size: int | None = None
+    if payload.claim_id:
+        claimed_size = claim_take(payload.claim_id, payload.sha256 or "")
+        if claimed_size is None:
+            raise HTTPException(403, "Invalid or expired claim")
+    elif not payload.upload_id or not payload.total_chunks:
+        raise HTTPException(400, "Provide upload_id + total_chunks, or a verified claim")
+    else:
+        validate_upload_id(payload.upload_id)
     folder_id = payload.folder_id
     if folder_id:
         folders = get_private_folders()
         if folder_id not in folders:
             raise HTTPException(404, "Folder not found")
-    cdir = os.path.join(settings.tmp_dir, f"priv_{payload.upload_id}")
-    fid, written = assemble_chunks(cdir, payload.total_chunks, None)
+    if claimed_size is not None:
+        fid, written = payload.sha256, claimed_size
+    else:
+        cdir = os.path.join(settings.tmp_dir, f"priv_{payload.upload_id}")
+        fid, written = assemble_chunks(cdir, payload.total_chunks, None)
     _, ext = os.path.splitext(payload.filename)
     content_type = mimetypes.guess_type(payload.filename)[0] or "application/octet-stream"
     save_entry(
@@ -554,6 +615,7 @@ async def merge_chunks(request: Request, payload: MergePayload):
         "description": clean_name(payload.description, 200),
         "size_bytes": written,
         "content_type": content_type,
+        "deduplicated": claimed_size is not None,
         "short_url": short_url,
         "url": download_url,
         "download_url": download_url,

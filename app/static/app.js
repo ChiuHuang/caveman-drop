@@ -43,6 +43,7 @@
       rename: "改名", renameOk: "已改名", renameFail: "改名失敗", newFolder: "新增資料夾",
       save: "儲存", cancel: "取消", nameLabel: "名稱", driveTitle: "我的雲端",
       urlNeed: "請先輸入檔案網址", urlFail: "從網址上傳失敗：", urlUp: "從網址上傳",
+      checkHash: "檢查是否已在伺服器上…", dedupeHit: "已在伺服器上，直接套用連結",
       permPick: "非擁有者的權限", permReadonly: "只能讀取", permUpload: "只能上傳",
       permBoth: "讀取＋上傳", sharePick: "分享連結的權限", permOk: "已更新權限",
       shareMode: "分享連結", qrTitle: "分享 QR 碼",
@@ -77,6 +78,7 @@
       rename: "Rename", renameOk: "Renamed", renameFail: "Rename failed", newFolder: "New folder",
       save: "Save", cancel: "Cancel", nameLabel: "Name", driveTitle: "My drive",
       urlNeed: "Enter a file URL first", urlFail: "URL upload failed: ", urlUp: "URL upload",
+      checkHash: "Checking if already on server…", dedupeHit: "Already on server — reusing its link",
       permPick: "Permission for others", permReadonly: "Read only", permUpload: "Upload only",
       permBoth: "Read + upload", sharePick: "Link access", permOk: "Permission updated",
       shareMode: "Share link", qrTitle: "Share QR code",
@@ -336,6 +338,77 @@
     </mdui-card>`;
   }
 
+  // ---- SHA-256（純 JS 串流實作，分片讀檔不吃整檔記憶體）----
+  const SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  async function sha256HexOfFile(file) {
+    let H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    const W = new Uint32Array(64);
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+    let buf = new Uint8Array(0);
+    const process = (block, off) => {
+      for (let t = 0; t < 16; t++) {
+        const i = off + t * 4;
+        W[t] = ((block[i] << 24) | (block[i + 1] << 16) | (block[i + 2] << 8) | block[i + 3]) >>> 0;
+      }
+      for (let t = 16; t < 64; t++) {
+        const w15 = W[t - 15], w2 = W[t - 2];
+        const s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >>> 3);
+        const s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >>> 10);
+        W[t] = (W[t - 16] + s0 + W[t - 7] + s1) >>> 0;
+      }
+      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (let t = 0; t < 64; t++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + SHA256_K[t] + W[t]) >>> 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      H = [(H[0] + a) >>> 0, (H[1] + b) >>> 0, (H[2] + c) >>> 0, (H[3] + d) >>> 0,
+           (H[4] + e) >>> 0, (H[5] + f) >>> 0, (H[6] + g) >>> 0, (H[7] + h) >>> 0];
+    };
+    const update = (chunk) => {
+      let data = chunk;
+      if (buf.length) {
+        const need = 64 - buf.length;
+        const take = Math.min(need, data.length);
+        const nb = new Uint8Array(buf.length + take);
+        nb.set(buf);
+        nb.set(data.subarray(0, take), buf.length);
+        buf = nb;
+        data = data.subarray(take);
+        if (buf.length === 64) { process(buf, 0); buf = new Uint8Array(0); }
+      }
+      let off = 0;
+      while (data.length - off >= 64) { process(data, off); off += 64; }
+      if (off < data.length) buf = data.slice(off);
+    };
+    const SLICE = 1024 * 1024;
+    for (let o = 0; o < file.size; o += SLICE) {
+      update(new Uint8Array(await file.slice(o, Math.min(file.size, o + SLICE)).arrayBuffer()));
+    }
+    const rem = file.size % 64;
+    const padLen = rem < 56 ? (56 - rem) : (120 - rem);
+    const pad = new Uint8Array(padLen + 8);
+    pad[0] = 0x80;
+    const dv = new DataView(pad.buffer);
+    dv.setUint32(padLen, Math.floor(file.size / 0x20000000));
+    dv.setUint32(padLen + 4, (file.size * 8) >>> 0);
+    update(pad);
+    return H.map((x) => x.toString(16).padStart(8, "0")).join("");
+  }
+
   // ---- 分段上傳（含線程表 + 分段條 + 測速 + 暫停）----
   async function chunkedUpload(form, theFile) {
     const file = theFile || (function () {
@@ -357,6 +430,33 @@
     const segCount = panel && panel.querySelector("[data-tp-segcount]");
     const rowsBox = panel && panel.querySelector("[data-tp-rows]");
     const pauseBtn = panel && panel.querySelector("[data-tp-pause]");
+
+    // Hash-first dedupe: if the server already stores this exact content,
+    // prove possession of one random slice and reuse the link it returns.
+    async function tryClaim() {
+      try {
+        if (note) note.textContent = S.checkHash;
+        const sha256 = await sha256HexOfFile(file);
+        const m = mergeUrl || "";
+        const checkUrl = m.includes("/api/share/merge_chunks") ? "/api/share/check_hash"
+          : m.includes("/api/public/merge_chunks") ? "/api/public/check_hash" : "/api/check_hash";
+        const body = { sha256, size: file.size };
+        const tok = fieldValue(form, "token");
+        if (tok) body.token = tok;
+        let res = null;
+        try { res = await postJSON(checkUrl, body); } catch (e) { return null; }
+        if (!res || !res.exists) return null;
+        const slice = file.slice(res.offset, res.offset + res.length);
+        const fd = new FormData();
+        fd.append("claim_id", res.claim_id);
+        fd.append("file_chunk", slice, "chunk");
+        const pres = await fetch("/api/claim_proof", { method: "POST", body: fd });
+        const pj = await pres.json().catch(() => ({}));
+        if (!pj.ok) return null;
+        if (note) note.textContent = S.dedupeHit;
+        return { sha256, claim_id: res.claim_id };
+      } catch (e) { return null; }
+    }
 
     const total = Math.max(1, Math.ceil(file.size / CHUNK));
     const uploadId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
@@ -533,8 +633,15 @@
         worker(t).then(() => { if (--running === 0) settle(); });
       }
     }
-    addWorkers(Math.min(THREADS, total));
-    await allDone;
+    const claim = await tryClaim();
+    if (claim) {
+      state.sentBytes = file.size;
+      state.done = total;
+      render();
+    } else {
+      addWorkers(Math.min(THREADS, total));
+      await allDone;
+    }
     clearInterval(speedTimer);
     if (state.failed) {
       window.toast(S.fail + state.failed.message);
@@ -544,7 +651,9 @@
     if (pct) pct.textContent = S.merging;
     const elapsed = Math.max((performance.now() - startedAt) / 1000, 0.001);
     try {
-      const body = { upload_id: uploadId, filename: file.name, total_chunks: total };
+      const body = claim
+        ? { sha256: claim.sha256, claim_id: claim.claim_id, filename: file.name }
+        : { upload_id: uploadId, filename: file.name, total_chunks: total };
       const desc = fieldValue(form, "description");
       if (desc) body.description = desc;
       if (isPublic) {
