@@ -338,91 +338,20 @@
     </mdui-card>`;
   }
 
-  // ---- SHA-256（純 JS 串流實作，分片讀檔不吃整檔記憶體）----
-  const SHA256_K = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-  ];
+  // ---- SHA-256：WebCrypto 原生（硬體加速、非同步），不另寫純 JS 實作 ----
+  // WebCrypto only: hardware-accelerated and async. It needs the whole file
+  // as one ArrayBuffer (no streaming API exists), so on non-secure contexts
+  // or huge files where that fails, return null and the caller simply skips
+  // the dedupe fast path and uploads normally.
   async function sha256HexOfFile(file) {
-    // Fast path: native WebCrypto SHA-256 (hardware-accelerated SHA-NI/ARM
-    // extensions, runs off the main thread) — typically 10x pure JS. It needs
-    // the whole file as one ArrayBuffer, so cap the size and stream larger
-    // files through the JS fallback below instead of risking a tab OOM.
-    if (window.isSecureContext && crypto && crypto.subtle && file.size <= 1024 * 1024 * 1024) {
-      try {
-        const buf = await file.arrayBuffer();
-        const digest = await crypto.subtle.digest("SHA-256", buf);
-        return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-      } catch (e) { /* fall through to the streaming implementation */ }
+    if (!window.isSecureContext || !crypto || !crypto.subtle) return null;
+    try {
+      const buf = await file.arrayBuffer();
+      const digest = await crypto.subtle.digest("SHA-256", buf);
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    } catch (e) {
+      return null;
     }
-    // Streaming fallback (non-secure contexts, huge files): state kept in
-    // scalar locals, no per-block allocation.
-    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
-    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
-    const W = new Uint32Array(64);
-    const K = SHA256_K;
-    const staging = new Uint8Array(64);
-    let stagingLen = 0;
-    const compress = (block, off) => {
-      for (let t = 0; t < 16; t++) {
-        const i = off + (t << 2);
-        W[t] = (block[i] << 24) | (block[i + 1] << 16) | (block[i + 2] << 8) | block[i + 3];
-      }
-      for (let t = 16; t < 64; t++) {
-        const w15 = W[t - 15], w2 = W[t - 2];
-        const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
-        const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
-        W[t] = W[t - 16] + s0 + W[t - 7] + s1;
-      }
-      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
-      for (let t = 0; t < 64; t++) {
-        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-        const ch = (e & f) ^ (~e & g);
-        const t1 = (h + S1 + ch + K[t] + W[t]) | 0;
-        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-        const maj = (a & b) ^ (a & c) ^ (b & c);
-        const t2 = (S0 + maj) | 0;
-        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
-      }
-      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
-      h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
-    };
-    const update = (data0) => {
-      let data = data0;
-      if (stagingLen) {
-        const take = Math.min(64 - stagingLen, data.length);
-        staging.set(data.subarray(0, take), stagingLen);
-        stagingLen += take;
-        data = data.subarray(take);
-        if (stagingLen === 64) { compress(staging, 0); stagingLen = 0; }
-      }
-      let off = 0;
-      const end = data.length - 63;
-      while (off < end) { compress(data, off); off += 64; }
-      if (off < data.length) {
-        staging.set(data.subarray(off), 0);
-        stagingLen = data.length - off;
-      }
-    };
-    const SLICE = 1024 * 1024;
-    for (let o = 0; o < file.size; o += SLICE) {
-      update(new Uint8Array(await file.slice(o, Math.min(file.size, o + SLICE)).arrayBuffer()));
-    }
-    const rem = file.size % 64;
-    const padLen = rem < 56 ? (56 - rem) : (120 - rem);
-    const pad = new Uint8Array(padLen + 8);
-    pad[0] = 0x80;
-    const dv = new DataView(pad.buffer);
-    dv.setUint32(padLen, Math.floor(file.size / 0x20000000));
-    dv.setUint32(padLen + 4, (file.size * 8) >>> 0);
-    update(pad);
-    return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
   }
 
   // ---- 分段上傳（含線程表 + 分段條 + 測速 + 暫停）----
@@ -453,6 +382,7 @@
       try {
         if (note) note.textContent = S.checkHash;
         const sha256 = await sha256HexOfFile(file);
+        if (!sha256) return null;  // WebCrypto unavailable: normal upload
         const m = mergeUrl || "";
         const checkUrl = m.includes("/api/share/merge_chunks") ? "/api/share/check_hash"
           : m.includes("/api/public/merge_chunks") ? "/api/public/check_hash" : "/api/check_hash";
