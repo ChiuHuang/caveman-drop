@@ -307,8 +307,9 @@ def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str, copy_tar
     )
 
 
-def file_rows(lang: str, files: list[dict], folder_id: str, base: str) -> str:
-    """Public folder file list: preview + download + copy (one download path)."""
+def file_rows(lang: str, files: list[dict], folder_id: str, base: str, show_delete: bool = False) -> str:
+    """Public folder file list: preview + download + copy (one download path).
+    `show_delete` (folder creator/admin) adds a scoped delete per row."""
     if not files:
         return f'<mdui-card variant="filled" class="empty">{html.escape(t(lang, "empty_folder"))}</mdui-card>'
     rows = []
@@ -316,12 +317,20 @@ def file_rows(lang: str, files: list[dict], folder_id: str, base: str) -> str:
         dl = f.get("download_url") or f"{base}/dl/pub/{folder_id}/{f['id']}"
         preview = f"{dl}?preview=1"
         copy_target = f.get("short_url") or dl
+        delete_btn = (
+            f'<mdui-button-icon slot="end-icon" icon="delete" '
+            f'data-delete="{html.escape(base)}/delpub/{html.escape(f["id"])}?folder={html.escape(folder_id)}" '
+            f'data-delete-post="1" data-name="{html.escape(f["name"])}" '
+            f'title="{html.escape(t(lang, "btn_delete"))}"></mdui-button-icon>'
+            if show_delete else ""
+        )
         rows.append(
             "<mdui-list-item>"
             '<mdui-icon slot="icon" name="description"></mdui-icon>'
             f'<div><div class="fname">{html.escape(f["name"])}</div>'
             f'<div class="fmeta">{_meta_line(f)}</div></div>'
             + _row_buttons(lang, f, copy_target, preview, t(lang, "btn_copy_link"))
+            + delete_btn
             + "</mdui-list-item>"
         )
     return f'<mdui-list class="file-list">{"".join(rows)}</mdui-list>'

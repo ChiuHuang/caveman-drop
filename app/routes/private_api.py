@@ -152,12 +152,18 @@ def _need_pub_owner(request: Request, folder_id: str) -> None:
     raise HTTPException(401, "Login required")
 
 
-def _need_pub_owner_file(request: Request, file_id: str) -> None:
-    """Remove a public file: a signed-in admin, or the owner of any public
-    folder that holds it. Ownerless (e.g. single) files stay admin-only."""
+def _need_pub_owner_file(request: Request, file_id: str, folder: Optional[str] = None) -> None:
+    """Remove a public file: a signed-in admin, or the creator (owner sid)
+    of the folder being deleted from. Scoped deletes (?folder=) require
+    owning that specific folder; folderless singles stay admin-only.
+    Without a scope, owning any public folder holding the file suffices."""
     if request.session.get("auth"):
         return
     sid = request.session.get("sid") or ""
+    if folder is not None:
+        if folder and sid and str(public_folder_meta(folder).get("owner", "") or "") == sid:
+            return
+        raise HTTPException(401, "Login required")
     roots = [os.path.join(settings.public_dir, d) for d in listdir_safe(settings.public_dir)]
     for d in roots:
         if os.path.exists(os.path.join(d, file_id + ".json")):
@@ -729,7 +735,7 @@ async def delete_public_file(request: Request, file_id: str, folder: Optional[st
     bytes. Without the parameter, removes it everywhere it is shared
     publicly (bytes stay if private). Admin, or an owner session of a
     folder holding it."""
-    _need_pub_owner_file(request, file_id)
+    _need_pub_owner_file(request, file_id, folder)
     n = 0
     if folder is None:
         roots = [settings.single_dir] + [

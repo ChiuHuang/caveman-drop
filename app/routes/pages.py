@@ -294,7 +294,7 @@ def _folder_html(request: Request, folder_id: str) -> HTMLResponse | None:
     for f in files:
         f["download_url"] = f"{base}/dl/pub/{folder_id}/{f['id']}"
         f["short_url"] = f"{base}/{short_code(f['id'])}{f.get('ext', '')}"
-    rows = file_rows(lang, files, folder_id, base)
+    rows = file_rows(lang, files, folder_id, base, show_delete=gate["can_manage"])
     title = public_folder_name(folder_id) or t(lang, "unnamed_folder")
     perm_bits = {
         "readonly": t(lang, "perm_readonly"),

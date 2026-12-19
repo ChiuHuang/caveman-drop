@@ -728,7 +728,7 @@ async def public_folder_api(request: Request, folder_id: str):
         </mdui-card>
         <mdui-card variant="outlined" class="card-pad">
           <h2>{html.escape(t(lang, "files_h", n=len(files)))}</h2>
-          {file_rows(lang, files, folder_id, base)}
+          {file_rows(lang, files, folder_id, base, show_delete=gate["can_manage"])}
         </mdui-card>""",
             active="api",
             lang=lang,

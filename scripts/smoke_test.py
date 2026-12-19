@@ -718,6 +718,28 @@ assert c.get(_spath_p, headers={"Host": _sshort_p, **J}).status_code == 404
 assert not os.path.exists(bin_path(_sfid))
 print("shared-blob scoped delete OK")
 
+# --- folder creator (non-admin browser session) deletes from their own folder ---
+creator = TestClient(app)
+_cb = b"creator owned content " * 200
+_cf = creator.post("/api/public/folder", headers=B, json={"name": "creator-folder"})
+assert _cf.status_code == 200, _cf.text
+_cfolder = _cf.json()["folder_id"]
+_up = creator.post("/api/public/upload", headers=B, files={"file": ("mine.txt", _cb)}, data={"folder": _cfolder})
+assert _up.status_code == 200, _up.text
+_cfid = _up.json()["file_id"]
+_cpage = creator.get(f"/f/{_cfolder}", headers=B)
+assert f"/delpub/{_cfid}?folder={_cfolder}" in _cpage.text, "creator should see a delete button"
+assert creator.post(f"/delpub/{_cfid}?folder={_cfolder}", headers=B).status_code == 200
+assert creator.get(f"/dl/pub/{_cfolder}/{_cfid}", headers=B).status_code == 404
+_solo = creator.post("/api/public/upload", headers=B, files={"file": ("solo.txt", b"solo")})
+assert creator.post(f"/delpub/{_solo.json()['file_id']}?folder=", headers=B).status_code == 401
+_of = c.post("/api/public/folder", headers=J, json={"name": "admin-folder"})
+_ofolder = _of.json()["folder_id"]
+_ou = c.post("/api/public/upload", headers=J, files={"file": ("theirs.txt", b"theirs")}, data={"folder": _ofolder})
+assert creator.post(f"/delpub/{_ou.json()['file_id']}?folder={_ofolder}", headers=B).status_code == 401
+assert f"/delpub/{_ou.json()['file_id']}?folder={_ofolder}" not in creator.get(f"/f/{_ofolder}", headers=B).text
+print("folder creator delete OK")
+
 r = c.get("/api/files", headers=J)
 names = [x["name"] for x in r.json()["files"]]
 assert "big.bin" in names
