@@ -411,6 +411,7 @@
     const state = {
       next: 0, done: 0, sentBytes: 0, failed: null,
       paused: false, cancelled: false, maxThreads: Math.min(THREADS, total),
+      hashPending: true,  // dedupe hash-check in flight; workers cap at SPEC_CHUNKS meanwhile
     };
     // 用前幾個 chunk 量到的真實速度決定並行數。量測視窗從「第一個位元組真的
     // 送出」開始算，所以不會把 16 條連線的 TLS 握手算成慢速。
@@ -521,7 +522,12 @@
     async function worker(t) {
       while (true) {
         if (state.failed || state.cancelled) return;
-        while (state.paused && !state.failed) await sleep(200);
+        while (state.paused && !state.failed && !state.cancelled) await sleep(200);
+        // While the dedupe hash-check is pending, only the first few chunks
+        // go out speculatively (in parallel with hashing); the rest wait so
+        // a dedupe hit wastes little bandwidth.
+        while (state.hashPending && state.next >= 16 && !state.failed && !state.cancelled) await sleep(100);
+        if (state.failed || state.cancelled) return;
         if (t >= state.maxThreads) { setRow(t, S.idle, "idle"); return; }
         if (state.next >= total) { setRow(t, S.idle, "idle"); return; }
         const i = state.next++;
@@ -579,17 +585,21 @@
         worker(t).then(() => { if (--running === 0) settle(); });
       }
     }
-    const claim = await tryClaim();
+    // Hash in the background while the first chunks upload speculatively:
+    // a dedupe hit cancels the rest, a miss wastes no time (upload began).
+    const claimPromise = tryClaim();
+    addWorkers(Math.min(THREADS, total));
+    const claim = await claimPromise;
+    state.hashPending = false;
     if (claim) {
+      state.cancelled = true;
       state.sentBytes = file.size;
       state.done = total;
       render();
-    } else {
-      addWorkers(Math.min(THREADS, total));
-      await allDone;
     }
+    await allDone;
     clearInterval(speedTimer);
-    if (state.failed) {
+    if (state.failed && !claim) {
       window.toast(S.fail + state.failed.message);
       if (btn) btn.loading = false;
       return;
