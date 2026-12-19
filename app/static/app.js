@@ -350,49 +350,65 @@
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
   ];
   async function sha256HexOfFile(file) {
-    let H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    // Fast path: native WebCrypto SHA-256 (hardware-accelerated SHA-NI/ARM
+    // extensions, runs off the main thread) — typically 10x pure JS. It needs
+    // the whole file as one ArrayBuffer, so cap the size and stream larger
+    // files through the JS fallback below instead of risking a tab OOM.
+    if (window.isSecureContext && crypto && crypto.subtle && file.size <= 1024 * 1024 * 1024) {
+      try {
+        const buf = await file.arrayBuffer();
+        const digest = await crypto.subtle.digest("SHA-256", buf);
+        return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+      } catch (e) { /* fall through to the streaming implementation */ }
+    }
+    // Streaming fallback (non-secure contexts, huge files): state kept in
+    // scalar locals, no per-block allocation.
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
     const W = new Uint32Array(64);
-    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
-    let buf = new Uint8Array(0);
-    const process = (block, off) => {
+    const K = SHA256_K;
+    const staging = new Uint8Array(64);
+    let stagingLen = 0;
+    const compress = (block, off) => {
       for (let t = 0; t < 16; t++) {
-        const i = off + t * 4;
-        W[t] = ((block[i] << 24) | (block[i + 1] << 16) | (block[i + 2] << 8) | block[i + 3]) >>> 0;
+        const i = off + (t << 2);
+        W[t] = (block[i] << 24) | (block[i + 1] << 16) | (block[i + 2] << 8) | block[i + 3];
       }
       for (let t = 16; t < 64; t++) {
         const w15 = W[t - 15], w2 = W[t - 2];
-        const s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >>> 3);
-        const s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >>> 10);
-        W[t] = (W[t - 16] + s0 + W[t - 7] + s1) >>> 0;
+        const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+        const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+        W[t] = W[t - 16] + s0 + W[t - 7] + s1;
       }
-      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
       for (let t = 0; t < 64; t++) {
-        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
         const ch = (e & f) ^ (~e & g);
-        const t1 = (h + S1 + ch + SHA256_K[t] + W[t]) >>> 0;
-        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const t1 = (h + S1 + ch + K[t] + W[t]) | 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
         const maj = (a & b) ^ (a & c) ^ (b & c);
-        const t2 = (S0 + maj) >>> 0;
-        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+        const t2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
       }
-      H = [(H[0] + a) >>> 0, (H[1] + b) >>> 0, (H[2] + c) >>> 0, (H[3] + d) >>> 0,
-           (H[4] + e) >>> 0, (H[5] + f) >>> 0, (H[6] + g) >>> 0, (H[7] + h) >>> 0];
+      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+      h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
     };
-    const update = (chunk) => {
-      let data = chunk;
-      if (buf.length) {
-        const need = 64 - buf.length;
-        const take = Math.min(need, data.length);
-        const nb = new Uint8Array(buf.length + take);
-        nb.set(buf);
-        nb.set(data.subarray(0, take), buf.length);
-        buf = nb;
+    const update = (data0) => {
+      let data = data0;
+      if (stagingLen) {
+        const take = Math.min(64 - stagingLen, data.length);
+        staging.set(data.subarray(0, take), stagingLen);
+        stagingLen += take;
         data = data.subarray(take);
-        if (buf.length === 64) { process(buf, 0); buf = new Uint8Array(0); }
+        if (stagingLen === 64) { compress(staging, 0); stagingLen = 0; }
       }
       let off = 0;
-      while (data.length - off >= 64) { process(data, off); off += 64; }
-      if (off < data.length) buf = data.slice(off);
+      const end = data.length - 63;
+      while (off < end) { compress(data, off); off += 64; }
+      if (off < data.length) {
+        staging.set(data.subarray(off), 0);
+        stagingLen = data.length - off;
+      }
     };
     const SLICE = 1024 * 1024;
     for (let o = 0; o < file.size; o += SLICE) {
@@ -406,7 +422,7 @@
     dv.setUint32(padLen, Math.floor(file.size / 0x20000000));
     dv.setUint32(padLen + 4, (file.size * 8) >>> 0);
     update(pad);
-    return H.map((x) => x.toString(16).padStart(8, "0")).join("");
+    return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
   }
 
   // ---- 分段上傳（含線程表 + 分段條 + 測速 + 暫停）----
