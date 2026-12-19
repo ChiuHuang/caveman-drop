@@ -40,7 +40,10 @@ CODE_RE = re.compile(r"^[0-9a-f]{6,64}$")
 # (userc<random>ntent.<parent>) with a random 5-char code in the path, so both
 # the domain and the code have to be guessed before the file_id matters.
 PRIVATE_CODE_LEN = 5
-PRIVATE_INFIX_LEN = 4
+# Private-link subdomains are userc<single infix>ntent.<parent> where the
+# infix is one character: any letter a-z, or 0 (usercontent, userc0ntent,
+# usercantent, usercuntent, ...). No multi-char gibberish infixes.
+PRIVATE_HOST_INFIXES = tuple("abcdefghijklmnopqrstuvwxyz0")
 _CODE_ALPHABET = string.ascii_lowercase + string.digits
 PRIVATE_CODE_RE = re.compile(r"^[a-z0-9]{%d}$" % PRIVATE_CODE_LEN)
 _index_lock = threading.Lock()
@@ -363,12 +366,30 @@ def _random_token(n: int) -> str:
     return "".join(secrets.choice(_CODE_ALPHABET) for _ in range(n))
 
 
+def _private_host_allowed(host: str, parent: str) -> bool:
+    """True only for userc<one allowed infix>ntent.<parent> subdomains."""
+    if not parent or not host.endswith("." + parent):
+        return False
+    label = host[: -(len(parent) + 1)]
+    return (
+        len(label) == 11
+        and label.startswith("userc")
+        and label.endswith("ntent")
+        and label[5] in PRIVATE_HOST_INFIXES
+    )
+
+
+def _mint_private_host(parent: str) -> str:
+    return f"userc{secrets.choice(PRIVATE_HOST_INFIXES)}ntent.{parent}"
+
+
 def private_link(file_id: str, parent_domain: str) -> tuple[str, str]:
     """Obscure capability link parts for a private file: (host, code).
 
-    The host is userc<random>ntent.<parent_domain> (wildcard DNS makes any
-    such subdomain reach this app) and the code is a random 5 chars. Minted
-    once per file and persisted in the short-code index.
+    The host is userc<allowed infix>ntent.<parent_domain> (wildcard DNS makes
+    any such subdomain reach this app) and the code is a random 5 chars.
+    Minted once per file and persisted in the short-code index; links minted
+    under older random-infix hosts are migrated (same code, allowed host).
     """
     parent_domain = (parent_domain or "").strip().lower().strip(".")
     if not file_id or not parent_domain:
@@ -377,9 +398,21 @@ def private_link(file_id: str, parent_domain: str) -> tuple[str, str]:
         idx = _load_index()
         hit = idx["private_links"].get(file_id)
         if hit and hit.get("host") and hit.get("code"):
-            return hit["host"], hit["code"]
+            if _private_host_allowed(hit["host"], parent_domain):
+                return hit["host"], hit["code"]
+            old_key = f"{hit['host']}/{hit['code']}"
+            for _ in range(100):
+                host = _mint_private_host(parent_domain)
+                key = f"{host}/{hit['code']}"
+                if idx["private_lookup"].get(key) in (None, file_id):
+                    idx["private_lookup"].pop(old_key, None)
+                    idx["private_lookup"][key] = file_id
+                    idx["private_links"][file_id] = {"host": host, "code": hit["code"]}
+                    _save_index(idx)
+                    return host, hit["code"]
+            return "", ""
         for _ in range(100):
-            host = f"userc{_random_token(PRIVATE_INFIX_LEN)}ntent.{parent_domain}"
+            host = _mint_private_host(parent_domain)
             code = _random_token(PRIVATE_CODE_LEN)
             key = f"{host}/{code}"
             if key in idx["private_lookup"] or code in idx["codes"]:
@@ -418,10 +451,24 @@ def private_links_for(file_ids: list[str]) -> dict[str, tuple[str, str]]:
                 continue
             hit = idx["private_links"].get(fid)
             if hit and hit.get("host") and hit.get("code"):
-                out[fid] = (hit["host"], hit["code"])
+                if _private_host_allowed(hit["host"], parent):
+                    out[fid] = (hit["host"], hit["code"])
+                    continue
+                # Migrate pre-whitelist hosts: same code, allowed host.
+                old_key = f"{hit['host']}/{hit['code']}"
+                for _ in range(100):
+                    host = _mint_private_host(parent)
+                    key = f"{host}/{hit['code']}"
+                    if idx["private_lookup"].get(key) in (None, fid):
+                        idx["private_lookup"].pop(old_key, None)
+                        idx["private_lookup"][key] = fid
+                        idx["private_links"][fid] = {"host": host, "code": hit["code"]}
+                        out[fid] = (host, hit["code"])
+                        changed = True
+                        break
                 continue
             for _ in range(100):
-                host = f"userc{_random_token(PRIVATE_INFIX_LEN)}ntent.{parent}"
+                host = _mint_private_host(parent)
                 code = _random_token(PRIVATE_CODE_LEN)
                 key = f"{host}/{code}"
                 if key in idx["private_lookup"] or code in idx["codes"]:
@@ -437,13 +484,32 @@ def private_links_for(file_ids: list[str]) -> dict[str, tuple[str, str]]:
 
 
 def resolve_private_link(host: str, code: str) -> str | None:
-    """file_id behind an obscure private link. Host and code must match exactly."""
+    """file_id behind an obscure private link. Host and code must match exactly,
+    and the host must be one of the allowed userc<infix>ntent spellings.
+
+    Requests arriving via the usercontent vhost have their Host rewritten to
+    the main app host upstream, so those two names are treated as equivalent
+    when looking up a link minted on usercontent.<parent>.
+    """
     host = (host or "").strip().lower().split(":")[0]
     code = (code or "").strip().lower()
     if not host or not PRIVATE_CODE_RE.fullmatch(code):
         return None
+    uc = (settings.usercontent_host or "").strip().lower()
+    main = (urlparse(settings.public_base_url or "").netloc or "file.chiuhuang.dev").strip().lower()
+    candidates = [uc, main] if host in (uc, main) and uc else [host]
     with _index_lock:
-        return _load_index()["private_lookup"].get(f"{host}/{code}")
+        lookup = _load_index()["private_lookup"]
+        for cand in candidates:
+            if not cand:
+                continue
+            parent = cand.split(".", 1)[1] if "." in cand else ""
+            if not _private_host_allowed(cand, parent):
+                continue
+            hit = lookup.get(f"{cand}/{code}")
+            if hit:
+                return hit
+    return None
 
 
 # ---- hash-claim dedupe: prove possession of one random slice, reuse the blob ----
