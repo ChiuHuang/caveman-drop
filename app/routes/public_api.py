@@ -18,7 +18,7 @@ from typing import Optional
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from ..config import settings
@@ -552,6 +552,20 @@ async def _serve_short_code(request: Request, code: str, preview: bool = False):
                 resp.headers["X-Robots-Tag"] = "noindex"
                 return resp
     raise HTTPException(404, "Not found")
+
+
+@router.get("/usercontent/static/{path:path}")
+async def usercontent_static(path: str):
+    """Static assets under the /usercontent/ prefix.
+
+    The usercontent/obscure-host Caddy blocks rewrite every path to
+    /usercontent<path>, which would otherwise 404 /static/* on those hosts.
+    """
+    static_dir = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "static"))
+    full = os.path.realpath(os.path.join(static_dir, path))
+    if not full.startswith(static_dir + os.sep) or not os.path.isfile(full):
+        raise HTTPException(404, "Not found")
+    return FileResponse(full)
 
 
 @router.get("/usercontent/{code}")

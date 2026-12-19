@@ -739,6 +739,9 @@ _ou = c.post("/api/public/upload", headers=J, files={"file": ("theirs.txt", b"th
 assert creator.post(f"/delpub/{_ou.json()['file_id']}?folder={_ofolder}", headers=B).status_code == 401
 assert f"/delpub/{_ou.json()['file_id']}?folder={_ofolder}" not in creator.get(f"/f/{_ofolder}", headers=B).text
 print("folder creator delete OK")
+_static_uc = c.get("/usercontent/static/app.css", headers=J)
+assert _static_uc.status_code == 200 and "text/css" in _static_uc.headers["content-type"]
+assert c.get("/usercontent/static/../og.py", headers=J).status_code in (404, 405)
 
 r = c.get("/api/files", headers=J)
 names = [x["name"] for x in r.json()["files"]]
