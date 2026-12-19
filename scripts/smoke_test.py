@@ -683,6 +683,41 @@ assert _pm.status_code == 200 and _pm.json()["file_id"] == _csha and _pm.json()[
 assert _pm.json()["short_url"].startswith("https://userc")
 print("hash-claim dedupe OK")
 
+# --- shared blob: deleting one entry/link must not break the others ---
+_sb = b"shared everywhere content " * 500
+_sfid = _hl.sha256(_sb).hexdigest()
+_s1 = c.post("/api/public/upload", headers=J, files={"file": ("shared.bin", _sb)})
+assert _s1.json()["file_id"] == _sfid
+_sshort = _urlsplit(_s1.json()["short_url"]).path
+_shf = c.post("/api/public/folder", headers=J, json={"name": "shared-folder"})
+_sfolder = _shf.json()["folder_id"]
+_s2 = c.post("/api/public/upload", headers=J, files={"file": ("shared.bin", _sb)}, data={"folder": _sfolder})
+assert _s2.json()["file_id"] == _sfid and _s2.json()["deduplicated"] is True
+_suid = str(uuid.uuid4())
+c.post("/api/upload_chunk", headers=J, files={"file_chunk": ("c", _sb)},
+       data={"upload_id": _suid, "index": "0", "filename": "shared.bin"})
+_sm = c.post("/api/merge_chunks", headers=J,
+             json={"upload_id": _suid, "filename": "shared.bin", "total_chunks": 1})
+assert _sm.json()["file_id"] == _sfid
+_sparts = _urlsplit(_sm.json()["short_url"])
+_sshort_p, _spath_p = _sparts.netloc, _sparts.path
+# delete only the single; folder copy, short link, and private link all survive
+assert c.post(f"/delpub/{_sfid}?folder=", headers=J).json()["deleted"] == 1
+assert c.get(f"/dl/pub/{_sfolder}/{_sfid}", headers=J).content == _sb
+assert c.get(_sshort, headers=J).content == _sb
+assert c.get(_spath_p, headers={"Host": _sshort_p, **J}).content == _sb
+assert os.path.exists(bin_path(_sfid))
+# delete only the folder copy; private link and blob survive, public short dies
+assert c.post(f"/delpub/{_sfid}?folder={_sfolder}", headers=J).json()["deleted"] == 1
+assert c.get(_spath_p, headers={"Host": _sshort_p, **J}).content == _sb
+assert os.path.exists(bin_path(_sfid))
+assert c.get(_sshort, headers=J).status_code == 404
+# delete the private entry; blob and private link finally go away
+assert c.post(f"/del/{_sfid}", headers=J).status_code == 200
+assert c.get(_spath_p, headers={"Host": _sshort_p, **J}).status_code == 404
+assert not os.path.exists(bin_path(_sfid))
+print("shared-blob scoped delete OK")
+
 r = c.get("/api/files", headers=J)
 names = [x["name"] for x in r.json()["files"]]
 assert "big.bin" in names

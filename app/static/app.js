@@ -203,7 +203,7 @@
     const pv = pub ? dl + "?preview=1" : `/view/${f.id}`;
     const copyTarget = f.short_url || dl;
     const copyLabel = f.short_url ? S.copyLink : S.directLink;
-    const delUrl = pub ? `/delpub/${f.id}` : `/del/${f.id}`;
+    const delUrl = pub ? `/delpub/${f.id}?folder=${encodeURIComponent(f.folder_id || "")}` : `/del/${f.id}`;
     return (
       `<mdui-list-item draggable="true" data-move="${esc(f.id)}"` +
       ` data-scope="${pub ? "public" : "private"}" data-from="${esc(f.folder_id || "")}"` +

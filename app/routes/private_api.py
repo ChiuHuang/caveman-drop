@@ -60,6 +60,7 @@ from ..storage import (
     stream_download,
     tag_ip,
     tagged_threads,
+    validate_public_id,
     validate_upload_id,
     zip_stream_request,
 )
@@ -721,14 +722,24 @@ async def move_public_file(request: Request, payload: MovePayload):
 
 
 @router.post("/delpub/{file_id}")
-async def delete_public_file(request: Request, file_id: str):
-    """Remove this file everywhere it is shared publicly (bytes stay if private).
-    A signed-in admin, or the owner session of a folder holding it."""
+async def delete_public_file(request: Request, file_id: str, folder: Optional[str] = None):
+    """Remove a public entry for this file. Scoped when ?folder= is given
+    (a folder id, or empty for folderless singles) — the UI always scopes,
+    so deleting one folder's copy never touches other links to the same
+    bytes. Without the parameter, removes it everywhere it is shared
+    publicly (bytes stay if private). Admin, or an owner session of a
+    folder holding it."""
     _need_pub_owner_file(request, file_id)
     n = 0
-    roots = [settings.single_dir] + [
-        os.path.join(settings.public_dir, d) for d in listdir_safe(settings.public_dir)
-    ]
+    if folder is None:
+        roots = [settings.single_dir] + [
+            os.path.join(settings.public_dir, d) for d in listdir_safe(settings.public_dir)
+        ]
+    elif folder == "":
+        roots = [settings.single_dir]
+    else:
+        validate_public_id(folder, "folder id")
+        roots = [os.path.join(settings.public_dir, folder)]
     for root in roots:
         if os.path.exists(os.path.join(root, file_id + ".json")) and delete_file_entry(root, file_id):
             n += 1
@@ -742,9 +753,10 @@ async def delete_public_file(request: Request, file_id: str):
 async def delpub_folder(request: Request, folder_id: str):
     """Delete a public folder. The admin, or the browser session that created it."""
     _need_pub_owner(request, folder_id)
-    for f in public_folder_files(folder_id):
-        forget_short_code(f["id"])
+    files = public_folder_files(folder_id)
     n = delete_public_folder(folder_id)
+    for f in files:  # after deletion, so shared blobs keep their other links
+        forget_short_code(f["id"])
     return {"success": True, "deleted_files": n}
 
 
@@ -805,6 +817,7 @@ async def delete_file(request: Request, file_id: str):
             return RedirectResponse(url="/login", status_code=303)
         return JSONResponse(status_code=401, content={"error": "unauthorized"})
     delete_file_entry(settings.upload_dir, file_id)
+    forget_short_code(file_id)
     if wants_html(request):
         return RedirectResponse(url="/", status_code=303)
     return {"success": True}

@@ -580,19 +580,24 @@ def claim_take(claim_id: str, sha256: str) -> int | None:
 
 
 def forget_short_code(file_id: str) -> None:
+    """Drop short-code mappings for a file_id — but only the ones whose
+    entries are actually gone. Other entries referencing the same blob
+    (another folder, a single, or the private drive) keep their links."""
     with _index_lock:
         idx = _load_index()
         changed = False
-        code = idx["hashes"].pop(file_id, None)
-        if code and idx["codes"].get(code) == file_id:
-            idx["codes"].pop(code, None)
-            changed = True
-        plink = idx["private_links"].pop(file_id, None)
-        if plink:
-            key = f"{plink.get('host', '')}/{plink.get('code', '')}"
-            if idx["private_lookup"].get(key) == file_id:
-                idx["private_lookup"].pop(key, None)
-            changed = True
+        if public_file_by_id(file_id) is None:
+            code = idx["hashes"].pop(file_id, None)
+            if code and idx["codes"].get(code) == file_id:
+                idx["codes"].pop(code, None)
+                changed = True
+        if entry_meta(settings.upload_dir, file_id) is None:
+            plink = idx["private_links"].pop(file_id, None)
+            if plink:
+                key = f"{plink.get('host', '')}/{plink.get('code', '')}"
+                if idx["private_lookup"].get(key) == file_id:
+                    idx["private_lookup"].pop(key, None)
+                changed = True
         if changed:
             _save_index(idx)
 

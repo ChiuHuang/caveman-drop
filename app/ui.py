@@ -559,7 +559,7 @@ def drive_panel(
         f["dl"] = (
             f"{base}/dl/pub/{f['folder_id']}/{f['id']}" if f.get("folder_id") else f"{base}/dl/s/{f['id']}"
         )
-        f["delete_url"] = f"{base}/delpub/{f['id']}"
+        f["delete_url"] = f"{base}/delpub/{f['id']}?folder={f.get('folder_id') or ''}"
         f["delete_post"] = True
         f["rename_post"] = 1
 
