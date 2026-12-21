@@ -404,7 +404,10 @@
       const fail = (e) => { if (settled) return; settled = true; cleanup(); reject(e); };
       const arm = () => {  // 30 s without any progress message = wedged worker
         if (stallTimer) clearTimeout(stallTimer);
-        stallTimer = setTimeout(() => fail(new Error("hash worker stalled")), 30000);
+        stallTimer = setTimeout(() => {
+          if (isPaused && isPaused()) { arm(); return; }  // deliberate pause, not a stall
+          fail(new Error("hash worker stalled"));
+        }, 30000);
       };
       try {
         worker = new Worker("/static/hash-worker.js");
