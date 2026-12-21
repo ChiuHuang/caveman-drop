@@ -65,9 +65,9 @@ from ..storage import (
     validate_file_id,
     validate_public_id,
     validate_upload_id,
+    watch_connect,
     watch_event_stream,
     watch_mark_claimed,
-    watch_open,
     watch_search_first_chunk,
     zip_stream_request,
 )
@@ -467,7 +467,7 @@ async def public_upload_watch(upload_id: str):
     (browser stops uploading and merges via the claim), {"type":"nomatch"}
     when nothing matched (upload continues as normal)."""
     validate_upload_id(upload_id)
-    session = watch_open("pub", upload_id)
+    session = watch_connect("pub", upload_id)
     return StreamingResponse(
         watch_event_stream(session),
         media_type="text/event-stream",

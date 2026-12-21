@@ -756,6 +756,7 @@ assert _wup.json()["file_id"] == _wfid, _wup.text
 from app.storage import (
     claim_prove as _claim_prove,
     find_blob_by_prefix as _find_prefix,
+    watch_connect as _watch_connect,
     watch_mark_claimed as _watch_claimed,
     watch_open as _watch_open,
     watch_search_first_chunk as _watch_search,
@@ -786,6 +787,12 @@ async def _watch_flow():
         raise AssertionError("second search must not queue another challenge")
     except _asyncio.TimeoutError:
         pass
+    # but a fresh SSE connection (retry with the same deterministic
+    # upload_id) re-arms it: the retry must get its own challenge
+    _watch_connect("pub", _uid)
+    await _watch_search("pub", _uid, _watch_content[:4096], len(_watch_content))
+    _ev3 = await _asyncio.wait_for(_sess["queue"].get(), 5)
+    assert _ev3["type"] == "challenge" and _ev3["claim_id"] != _ev["claim_id"], _ev3
 
 
 _asyncio.run(_watch_flow())

@@ -725,6 +725,25 @@ def watch_open(prefix: str, upload_id: str) -> dict[str, Any]:
         return s
 
 
+def watch_connect(prefix: str, upload_id: str) -> dict[str, Any]:
+    """SSE endpoint entry: a new connection is a new upload attempt.
+
+    upload_id is deterministic per file (name+size+mtime), so a retry
+    minutes later reuses the same session key — without resetting here,
+    `searched` from the previous attempt would suppress the search (and
+    the challenge) for the whole CLAIM_TTL window. Resetting the search
+    fields is safe: events already queued stay queued, and any claim the
+    previous attempt left pending simply expires unused.
+    """
+    s = watch_open(prefix, upload_id)
+    with _watch_lock:
+        s["searched"] = False
+        s["claim_id"] = None
+        s["sha256"] = None
+        s["size"] = None
+    return s
+
+
 def _watch_push(session: dict[str, Any], event: dict[str, Any]) -> None:
     try:
         session["queue"].put_nowait(event)

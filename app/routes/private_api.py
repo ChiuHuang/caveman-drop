@@ -63,8 +63,8 @@ from ..storage import (
     uploaded_chunk_indexes,
     validate_public_id,
     validate_upload_id,
+    watch_connect,
     watch_event_stream,
-    watch_open,
     watch_search_first_chunk,
     zip_stream_request,
 )
@@ -634,7 +634,7 @@ async def private_upload_watch(request: Request, upload_id: str):
     /api/public/upload-watch for the event protocol."""
     _check_private(request)
     validate_upload_id(upload_id)
-    session = watch_open("priv", upload_id)
+    session = watch_connect("priv", upload_id)
     return StreamingResponse(
         watch_event_stream(session),
         media_type="text/event-stream",
@@ -656,7 +656,7 @@ async def share_upload_watch(upload_id: str, token: str):
     if share["folder_id"] not in get_private_folders():
         raise HTTPException(404, "Folder not found")
     validate_upload_id(upload_id)
-    session = watch_open("pub", upload_id)
+    session = watch_connect("pub", upload_id)
     return StreamingResponse(
         watch_event_stream(session),
         media_type="text/event-stream",
