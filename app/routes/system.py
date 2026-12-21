@@ -68,7 +68,7 @@ def _api_payload(request: Request) -> dict:
                 "method": "POST",
                 "chunk_url": f"{base}/api/public/chunk",
                 "merge_url": f"{base}/api/public/merge_chunks",
-                "notes": "Chunked public upload. POST parts (multipart: file_chunk, upload_id, index, filename) in parallel, then POST JSON {upload_id, filename, total_chunks, folder?} to merge.",
+                "notes": "Chunked public upload. POST parts (multipart: file_chunk, upload_id, index, filename; add total_size=<whole file bytes> to enable server-side first-bytes dedupe over SSE — see llms.txt) in parallel, then POST JSON {upload_id, filename, total_chunks, folder?, chunk_hashes?} to merge.",
             },
             "list_folder": {
                 "method": "GET",
@@ -357,6 +357,19 @@ earlier attempt are skipped, never trusted blindly. Merge also accepts
 optional `chunk_hashes` (one sha256 per chunk): a stored part that does
 not match is dropped and the merge fails with 409 `Chunk <i> hash
 mismatch`, so stale parts are never assembled silently.
+
+Script/AI recipe for the SSE dedupe (optional — plain chunk+merge always
+works): pick an `upload_id` uuid; open `GET {base}/api/public/upload-watch?upload_id=<id>`
+in a background thread and read `data:` lines; POST chunk 0 with
+`total_size`; on a `challenge` event, POST the slice
+`file[offset:offset+length]` as multipart (`claim_id`, `file_chunk`) to
+POST {base}/api/claim_proof; on `claimed`, stop sending and merge with
+`{{"sha256": ..., "claim_id": ..., "filename": ...}}` instead of the
+chunks. On `nomatch`, just send the remaining chunks and merge normally.
+Reuse the same `upload_id` (and `total_size`) on a retry, and optionally
+call check_chunks per chunk to skip parts you already delivered. The
+reference Rust client implementing all of this is `caveman-drop`
+(upload/download/url-upload subcommands; JSON result on stdout).
 
 ## Single direct files
 GET {base}/api/public/single/{{file_id}} — metadata + direct URL.

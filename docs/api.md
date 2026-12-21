@@ -156,8 +156,10 @@ curl -F file=@big.iso "https://proxy.example/https://this.host/api/upload_chunk?
 | 方法 | 路徑 | 說明 |
 |---|---|---|
 | `GET` | `/api/files` | 私人檔案清單（JSON；瀏覽器看 HTML） |
-| `POST` | `/api/upload_chunk` | 欄位：`file_chunk`、`upload_id`、`index`、`filename` |
-| `POST` | `/api/merge_chunks` | JSON：`upload_id`、`filename`、`total_chunks`、選填 `folder_id` |
+| `POST` | `/api/upload_chunk` | 欄位：`file_chunk`、`upload_id`、`index`、`filename`；選填 `total_size`（整檔大小，觸發伺服器首段比對） |
+| `POST` | `/api/merge_chunks` | JSON：`upload_id`、`filename`、`total_chunks`、選填 `folder_id`；或 claim：`sha256`+`claim_id` |
+| `POST` | `/api/check_chunks` | JSON：`upload_id`、`chunks=[{index,sha256,size}]` → `{"have":[已送達 index]}`（續傳跳過） |
+| `GET` | `/api/check-upload-watch?upload_id=` | SSE：伺服器首段搜尋的 `challenge`／`claimed`／`nomatch` 事件（公開版 `/api/public/upload-watch`、分享版 `/api/share/upload-watch?token=`） |
 | `POST` | `/api/folders` | JSON：`name`、選填 `perm`（`view` / `upload` / `both`）—— 新增私人雲端資料夾 |
 | `POST` | `/api/folders/rename` | JSON：`folder_id`、`name` —— 改資料夾名字（id、檔案、分享連結都不變） |
 | `POST` | `/api/folders/perm` | JSON：`folder_id`、`perm` —— 改分享連結預設權限 |

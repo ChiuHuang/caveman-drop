@@ -171,8 +171,10 @@ curl -F file=@big.iso "https://proxy.example/https://this.host/api/upload_chunk?
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/api/files` | Private file list (JSON; browsers get HTML) |
-| `POST` | `/api/upload_chunk` | Fields: `file_chunk`, `upload_id`, `index`, `filename` |
-| `POST` | `/api/merge_chunks` | JSON: `upload_id`, `filename`, `total_chunks`, optional `folder_id` |
+| `POST` | `/api/upload_chunk` | Fields: `file_chunk`, `upload_id`, `index`, `filename`; optional `total_size` (whole file size, triggers the server first-chunk search) |
+| `POST` | `/api/merge_chunks` | JSON: `upload_id`, `filename`, `total_chunks`, optional `folder_id`; or a claim: `sha256` + `claim_id` |
+| `POST` | `/api/check_chunks` | JSON: `upload_id`, `chunks=[{index,sha256,size}]` → `{"have":[delivered indexes]}` (resume skipping) |
+| `GET` | `/api/check-upload-watch?upload_id=` | SSE: `challenge` / `claimed` / `nomatch` events from the server first-chunk search (public: `/api/public/upload-watch`; share: `/api/share/upload-watch?token=`) |
 | `POST` | `/api/folders` | JSON `name`, optional `perm` (view / upload / both) — new folder in the drive |
 | `POST` | `/api/folders/rename` | JSON `folder_id`, `name` — rename; id, files and share links stay |
 | `POST` | `/api/folders/perm` | JSON `folder_id`, `perm` (`view` / `upload` / `both`) — default share-link mode |
