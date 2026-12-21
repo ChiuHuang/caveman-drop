@@ -44,6 +44,23 @@ async def _timing(request: Request, call_next):
     return await call_next(request)
 
 
+class _NoCacheStaticFiles(StaticFiles):
+    """Static files revalidate on every use (cheap 304 via etag).
+
+    Starlette sends no Cache-Control, so browsers apply heuristic
+    freshness based on Last-Modified age — an app.js untouched for weeks
+    looks fresh for weeks, and phones kept running stale upload code
+    after deploys (the iOS "still crashes/hashes whole file" reports).
+    no-cache forces revalidation while keeping etag 304s cheap; the
+    ?v=<mtime> URLs from ui._static_v handle the instant-bust case.
+    """
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="CaveMan Drop", version="2.0.0", docs_url="/swagger", redoc_url=None, lifespan=lifespan)
     app.middleware("http")(_timing)
@@ -58,7 +75,7 @@ def create_app() -> FastAPI:
     )
 
     static_dir = os.path.join(os.path.dirname(__file__), "static")
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    app.mount("/static", _NoCacheStaticFiles(directory=static_dir), name="static")
 
     app.include_router(og_routes.router)
     app.include_router(pages.router)

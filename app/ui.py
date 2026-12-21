@@ -12,8 +12,28 @@ from __future__ import annotations
 
 import datetime
 import html
+import os
 
 from .i18n import EN, ZH, other, t
+
+_STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+
+
+def _static_v(name: str) -> str:
+    """Cache-busting URL for a static asset: /static/<name>?v=<mtime>.
+
+    Without a version, browsers fall back to heuristic freshness (a % of
+    the time since Last-Modified) for responses with no Cache-Control —
+    an old app.js can look "fresh" for weeks, so phones kept running the
+    pre-fix upload code long after deploys. The mtime changes on every
+    edit/deploy, and HTML pages are fetched live, so the new URL misses
+    every stale cache entry.
+    """
+    try:
+        v = int(os.stat(os.path.join(_STATIC_DIR, name)).st_mtime)
+    except OSError:
+        v = 0
+    return f"/static/{name}?v={v}"
 
 MDUI_CSS = "https://unpkg.com/mdui@2/mdui.css"
 MDUI_JS = "https://unpkg.com/mdui@2/mdui.global.js"
@@ -174,7 +194,7 @@ def page(
 <link rel="stylesheet" href="{MDUI_CSS}">
 <link rel="stylesheet" href="{ICON_FONT}">
 <link rel="stylesheet" href="{TEXT_FONT}">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="{_static_v('app.css')}">
 <script src="{MDUI_JS}"></script>
 {extra_head}
 </head>
@@ -203,8 +223,9 @@ def page(
   </mdui-layout-main>
 </mdui-layout>
 <mdui-snackbar id="toast" close-on-outside-click></mdui-snackbar>
-<script src="/static/qr.js"></script>
-<script src="/static/app.js"></script>
+<script src="{_static_v('qr.js')}"></script>
+<script src="{_static_v('sha256.js')}"></script>
+<script src="{_static_v('app.js')}"></script>
 </body>
 </html>"""
 

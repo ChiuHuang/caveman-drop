@@ -752,6 +752,17 @@ _js = open("app/static/app.js", encoding="utf-8").read()
 assert "await file.arrayBuffer()" not in _js, "whole-file load crashes iOS Safari"
 assert "hashFileStreaming" in _js and "uuidFromSha256" in _js
 assert "check_chunks" in _js and "chunk_hashes" in _js and "state.have.has" in _js
+# hashing runs in a Web Worker (main thread stays responsive on iOS), with
+# the shared hasher in sha256.js; iOS upload concurrency is capped low.
+assert "hash-worker.js" in _js and "IS_IOS" in _js and "MAX_THREADS" in _js
+assert "function makeSha256" in open("app/static/sha256.js", encoding="utf-8").read()
+assert "importScripts" in open("app/static/hash-worker.js", encoding="utf-8").read()
+# static assets revalidate (no heuristic freshness) and pages version them,
+# so a phone can never keep running a stale pre-fix app.js after a deploy.
+_st_js = c.get("/static/app.js", headers=J)
+assert _st_js.headers.get("cache-control") == "no-cache", _st_js.headers
+_page = c.get("/upload", headers=B).text
+assert "/static/app.js?v=" in _page and "/static/sha256.js?v=" in _page, "static URLs must be versioned"
 print("streaming-hash browser code OK")
 
 # --- shared blob: deleting one entry/link must not break the others ---
