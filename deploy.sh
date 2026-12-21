@@ -9,7 +9,6 @@ AUTO_UPDATE="1"
 REQUIREMENTS_FILE="requirements.txt"
 PY_PACKAGES=""
 PY_FILE="-m gunicorn app:app -w 1 -k uvicorn.workers.UvicornWorker -b 0.0.0.0:20042"
-
 if [ ! -d .git ]; then git init && git remote add origin "$GIT_ADDRESS" && git fetch && git branch -M main && git reset --hard origin/main && git branch --set-upstream-to=origin/main main; elif [ "$AUTO_UPDATE" = "1" ]; then echo "Pulling updates..."; git pull --ff-only origin main; fi
 if [ ! -d .venv ]; then echo "Creating venv..."; python3 -m venv .venv; fi
 if [ ! -f .env ] && [ -f .env.example ]; then echo "Creating .env from example (edit PASSWORD)..."; cp .env.example .env; fi
