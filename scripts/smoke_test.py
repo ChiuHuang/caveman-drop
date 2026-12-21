@@ -751,7 +751,13 @@ print("chunk matching / resume + merge pins OK")
 _js = open("app/static/app.js", encoding="utf-8").read()
 assert "await file.arrayBuffer()" not in _js, "whole-file load crashes iOS Safari"
 assert "hashFileStreaming" in _js and "uuidFromSha256" in _js
-assert "check_chunks" in _js and "chunk_hashes" in _js and "state.have.has" in _js
+assert "check_chunks" in _js and "chunk_hashes" in _js and "state.have.add" in _js
+# send-first race: upload starts immediately (provisional id from metadata,
+# per-chunk native hash matched just-in-time); the background whole-hash
+# can be cancelled when the upload finishes first (or vice versa).
+assert "provisionalUploadId" in _js and "sha256HexOfChunk" in _js
+assert "wholeOnly" in _js and "cancelHash" in _js and "hashSignal" in _js
+assert "wholeOnly" in open("app/static/hash-worker.js", encoding="utf-8").read()
 # hashing runs in a Web Worker (main thread stays responsive on iOS), with
 # the shared hasher in sha256.js; iOS upload concurrency is capped low.
 assert "hash-worker.js" in _js and "IS_IOS" in _js and "MAX_THREADS" in _js

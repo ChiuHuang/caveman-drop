@@ -59,16 +59,19 @@ Chunked upload (browsers use it automatically). POST the parts in parallel
 (`upload_id`, `filename`, `total_chunks`, optional `folder` (id or name),
 optional `description`) to merge. The response matches the single-POST upload.
 
-Resuming: the browser streaming-hashes the file in 1 MiB slices (never
-loading it whole into memory — that is what crashed iOS Safari), derives
-`upload_id` deterministically from the file sha256, then asks
-`POST /api/public/check_chunks` (JSON: `upload_id`, `chunks=[{"index": i,
-"sha256": <chunk sha>, "size": <bytes>}]`) which chunks the server already
-holds; it replies `{"have": [indexes]}`, counting a part only when its
-stored hash and size match, so the browser re-uploads only the missing
-chunks (private: `/api/check_chunks`; share: `/api/share/check_chunks`
-with `token`). Merge also accepts optional `chunk_hashes` (one sha256 per
-chunk): a mismatched stored part is dropped and the merge fails with
+Resuming: the browser starts sending immediately and hashes in the
+background (Web Worker, 1 MiB slices — never the whole file in memory,
+which crashed iOS Safari). Upload and hash race: if uploading finishes
+first, hashing is cancelled; if the hash finishes first and the
+whole-file claim matches, uploading is cancelled instead. `upload_id`
+comes instantly from name+size+mtime, and each chunk is natively hashed
+and matched just-in-time via `POST /api/public/check_chunks` (JSON:
+`upload_id`, `chunks=[{"index": i, "sha256": <chunk sha>, "size": <bytes>}]`);
+it replies `{"have": [indexes]}`, counting a part only when its stored
+hash and size match, so resumed chunks are skipped (private:
+`/api/check_chunks`; share: `/api/share/check_chunks` with `token`).
+Merge also accepts optional `chunk_hashes` (one sha256 per chunk): a
+mismatched stored part is dropped and the merge fails with
 409 `Chunk i hash mismatch` instead of assembling a wrong file.
 
 ### `POST /api/public/folder/rename` (admin)

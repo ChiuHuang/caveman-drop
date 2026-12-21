@@ -332,18 +332,24 @@ parts (byte-level upload progress, not latency), so slow links go to 32/64/128.
 Scripts that want a recommendation can POST {base}/api/public/probe, optionally
 with an `ms` field carrying their own measured duration.
 
-Resuming an interrupted upload: the browser hashes the file in 1 MiB slices
-(never loading it whole into memory — that is what crashed iOS Safari),
-derives `upload_id` deterministically from the file's sha256, then asks
-POST {base}/api/public/check_chunks (JSON: `upload_id`, `chunks` =
-`[{{"index": i, "sha256": <chunk sha256>, "size": <bytes>}}]`) which chunks
-the server already holds — it replies `{{"have": [indexes]}}`, counting a
-part only when its stored hash and size match. The browser re-uploads only
-the missing chunks. The private/share equivalents are
-POST /api/check_chunks (auth) and POST /api/share/check_chunks (with
-`token`). Merge also accepts optional `chunk_hashes` (one sha256 per chunk):
-a stored part that does not match is dropped and the merge fails with
-409 `Chunk <i> hash mismatch`, so stale parts are never assembled silently.
+Resuming an interrupted upload: the browser starts sending immediately and
+hashes in the background (in a Web Worker, in 1 MiB slices — never loading
+the file whole into memory, which is what crashed iOS Safari; a 1.6 GB hash
+takes ~90 s in pure JS on a phone, so it must not block the upload). The
+two race: if uploading finishes first, hashing is cancelled and the chunks
+merge; if the hash finishes first and the whole-file claim matches, the
+upload is cancelled instead. `upload_id` is derived instantly from
+name+size+mtime, and before sending each chunk the browser natively hashes
+just that chunk and asks POST {base}/api/public/check_chunks (JSON:
+`upload_id`, `chunks` = `[{{"index": i, "sha256": <chunk sha256>, "size":
+<bytes>}}]`) whether the server already holds it — it replies
+`{{"have": [indexes]}}`, counting a part only when its stored hash and size
+match, so resumed chunks are skipped, never trusted blindly. The
+private/share equivalents are POST /api/check_chunks (auth) and
+POST /api/share/check_chunks (with `token`). Merge also accepts optional
+`chunk_hashes` (one sha256 per chunk): a stored part that does not match is
+dropped and the merge fails with 409 `Chunk <i> hash mismatch`, so stale
+parts are never assembled silently.
 
 ## Single direct files
 GET {base}/api/public/single/{{file_id}} — metadata + direct URL.

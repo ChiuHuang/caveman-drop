@@ -363,28 +363,35 @@
   // makeSha256() 本體在 /static/sha256.js（頁面載入 app.js 前先載入，
   // hash-worker.js 也 importScripts 同一份），這裡只留串流讀檔的邏輯。
   // One pass over the file in 1 MiB slices: whole-file sha256 (for the
-  // dedupe claim) plus one sha256 per upload chunk (for matching chunks
-  // the server already holds). Memory never exceeds a single slice.
-  async function hashFileStreamingMain(file, onProgress, isPaused) {
-    const whole = makeSha256(), chunkH = makeSha256();
+  // dedupe claim) plus, unless opts.wholeOnly, one sha256 per upload chunk
+  // (for matching chunks the server already holds). Memory never exceeds a
+  // single slice. wholeOnly runs a single hasher — half the CPU, which is
+  // what the background claim race uses (per-chunk hashes there come from
+  // native WebCrypto just-in-time instead). opts.signal.cancelled aborts
+  // the pass (the upload finished first; hashing more is pointless).
+  async function hashFileStreamingMain(file, onProgress, isPaused, opts) {
+    const wholeOnly = !!(opts && opts.wholeOnly);
+    const signal = opts && opts.signal;
+    const whole = makeSha256(), chunkH = wholeOnly ? null : makeSha256();
     const chunkHashes = [];
     const SLICE = 1024 * 1024;
     let pos = 0, nextChunkEnd = Math.min(CHUNK, file.size);
     while (pos < file.size) {
+      if (signal && signal.cancelled) return { sha256: null, chunkHashes };
       if (isPaused) { while (isPaused()) await sleep(100); }
       const end = Math.min(pos + SLICE, file.size);
       const data = new Uint8Array(await file.slice(pos, end).arrayBuffer());
       whole.update(data);
-      chunkH.update(data);
+      if (chunkH) chunkH.update(data);
       pos = end;
-      if (pos >= nextChunkEnd) {
+      if (chunkH && pos >= nextChunkEnd) {
         chunkHashes.push(chunkH.digestHex());
         nextChunkEnd = Math.min(pos + CHUNK, file.size);
       }
       if (onProgress) onProgress(file.size ? pos / file.size : 1);
       await sleep(0);  // macrotask yield: keeps iOS Safari painting/input alive
     }
-    if (!chunkHashes.length) chunkHashes.push(chunkH.digestHex());
+    if (!wholeOnly && !chunkHashes.length) chunkHashes.push(chunkH.digestHex());
     return { sha256: whole.digestHex(), chunkHashes };
   }
 
@@ -393,7 +400,7 @@
   // made iPhones look hung (progress frozen) until Safari killed the tab.
   // Any worker failure (old browser, clone error, stall) falls back to the
   // identical main-thread streaming hasher above.
-  function hashFileStreamingWorker(file, onProgress, isPaused) {
+  function hashFileStreamingWorker(file, onProgress, isPaused, opts) {
     return new Promise((resolve, reject) => {
       let settled = false, worker = null, stallTimer = null, pauseTimer = null, pausedSent = false;
       const cleanup = () => {
@@ -412,6 +419,12 @@
       try {
         worker = new Worker("/static/hash-worker.js");
       } catch (e) { reject(e); return; }
+      // Let the caller kill the worker mid-hash (upload finished first, or
+      // a claim hit): terminate() simply abandons this promise, which the
+      // race in chunkedUpload no longer listens to.
+      if (opts && opts.signal) {
+        opts.signal.terminate = () => { try { worker.terminate(); } catch (e) { /* already gone */ } };
+      }
       worker.onmessage = (ev) => {
         const m = ev.data || {};
         if (m.type === "progress") {
@@ -438,18 +451,29 @@
       }
       arm();
       try {
-        worker.postMessage({ type: "hash", file, chunkSize: CHUNK });
+        worker.postMessage({ type: "hash", file, chunkSize: CHUNK, wholeOnly: !!(opts && opts.wholeOnly) });
       } catch (e) { fail(e); }
     });
   }
 
-  async function hashFileStreaming(file, onProgress, isPaused) {
+  async function hashFileStreaming(file, onProgress, isPaused, opts) {
     if (typeof makeSha256 !== "undefined" && typeof Worker !== "undefined") {
       try {
-        return await hashFileStreamingWorker(file, onProgress, isPaused);
+        return await hashFileStreamingWorker(file, onProgress, isPaused, opts);
       } catch (e) { /* fall back to the main-thread streaming hasher */ }
     }
-    return hashFileStreamingMain(file, onProgress, isPaused);
+    return hashFileStreamingMain(file, onProgress, isPaused, opts);
+  }
+
+  // Native per-chunk hash for the just-in-time server match: a single
+  // 4 MiB slice is far below the iOS whole-file crash threshold, and
+  // WebCrypto does it at hardware speed without blocking the UI.
+  async function sha256HexOfChunk(blob) {
+    if (!window.isSecureContext || !window.crypto || !crypto.subtle) return null;
+    try {
+      const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    } catch (e) { return null; }
   }
 
   // Deterministic upload id from the content hash (128 bits, UUID-shaped):
@@ -467,6 +491,20 @@
       return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
     };
     return uuidFromSha256(rand(32));
+  }
+  // Instant, content-independent upload id (name+size+mtime, hashed in
+  // microseconds): lets uploading start NOW and lets a retry of the same
+  // file find the previous attempt's chunk dir. Correctness never relies
+  // on it — the per-chunk server match verifies actual chunk hashes, and
+  // merge verifies chunk_hashes pins — so a fingerprint collision just
+  // means a re-upload, never a wrong file.
+  function provisionalUploadId(file) {
+    try {
+      if (typeof makeSha256 === "undefined") return randomUuid();
+      const h = makeSha256();
+      h.update(new TextEncoder().encode(`${file.name}\0${file.size}\0${file.lastModified || 0}`));
+      return uuidFromSha256(h.digestHex());
+    } catch (e) { return randomUuid(); }
   }
 
   // ---- 分段上傳（含線程表 + 分段條 + 測速 + 暫停）----
@@ -491,9 +529,9 @@
     const rowsBox = panel && panel.querySelector("[data-tp-rows]");
     const pauseBtn = panel && panel.querySelector("[data-tp-pause]");
 
-    // Hash-first dedupe: if the server already stores this exact content,
+    // Dedupe claim: if the server already stores this exact content,
     // prove possession of one random slice and reuse the link it returns.
-    // `sha256` comes from the streaming pass (hashFileStreaming), already done.
+    // `sha256` comes from the background streaming pass (hash race below).
     async function tryClaim(sha256) {
       try {
         if (note) note.textContent = S.checkHash;
@@ -520,10 +558,14 @@
     }
 
     const total = Math.max(1, Math.ceil(file.size / CHUNK));
-    const chunkSizeAt = (i) => Math.max(0, Math.min(CHUNK, file.size - i * CHUNK));
-    // Replaced by a content-derived id once hashing finishes (see below);
-    // a random one is only the fallback when the file cannot be read to hash.
-    let uploadId = randomUuid();
+    // Provisional id from metadata alone: uploading can start immediately
+    // (no hash-first wait), and a retry of the same file reuses the chunk
+    // dir. Per-chunk hashes are matched just-in-time in the workers below.
+    const uploadId = provisionalUploadId(file);
+    const chunkHashes = new Array(total).fill(null);
+    const chunksUrl = (mergeUrl || "").includes("/api/share/merge_chunks") ? "/api/share/check_chunks"
+      : (mergeUrl || "").includes("/api/public/merge_chunks") ? "/api/public/check_chunks" : "/api/check_chunks";
+    const chunkToken = fieldValue(form, "token");
     const startedAt = performance.now();
     // 不用另外探針：先照 16 線程送，用前幾個 chunk 量到的真實速度決定要不要加線程。
     const state = {
@@ -657,11 +699,39 @@
         if (t >= state.maxThreads) { setRow(t, S.idle, "idle"); return; }
         if (state.next >= total) { setRow(t, S.idle, "idle"); return; }
         const i = state.next++;
-        if (state.have.has(i)) continue;  // already on the server (hash-matched)
         setRow(t, `${S.live}${i + 1}`, "live");
         const cell = cellOf(i);
         if (cellEls[cell]) cellEls[cell].classList.add("active");
         const part = file.slice(i * CHUNK, (i + 1) * CHUNK);
+        // Just-in-time match: native-hash this one chunk (fast, 4 MiB) and
+        // ask the server whether this upload already holds a part with
+        // exactly these bytes (e.g. from a crashed earlier attempt). The
+        // server verifies hash+size of the stored part before saying yes.
+        // No waiting for a whole-file hash; a failed check just uploads.
+        const chunkHash = await sha256HexOfChunk(part);
+        if (chunkHash) chunkHashes[i] = chunkHash;
+        if (state.failed || state.cancelled) return;
+        if (chunkHash) {
+          let held = false;
+          try {
+            const cbody = { upload_id: uploadId, chunks: [{ index: i, sha256: chunkHash, size: part.size }] };
+            if (chunkToken) cbody.token = chunkToken;
+            const cres = await postJSON(chunksUrl, cbody);
+            held = !!(cres.have && cres.have.includes(i));
+          } catch (e) { held = false; }
+          if (held) {
+            state.have.add(i);
+            state.sentBytes += part.size;
+            noteChunkDone(i, false);
+            if (note) note.textContent = fill(S.chunksSkipped, { n: state.have.size });
+            setRow(t, `${S.chunkDone}${i + 1}`, "ok");
+            render();
+            continue;
+          }
+        }
+        if (state.failed || state.cancelled) return;
+        while (state.paused && !state.failed && !state.cancelled) await sleep(200);
+        if (state.failed || state.cancelled) return;
         const fd = new FormData();
         fd.append("file_chunk", part, "chunk");
         fd.append("upload_id", uploadId);
@@ -706,59 +776,52 @@
         worker(t).then(() => { if (--running === 0) settle(); });
       }
     }
-    // Phase 1: streaming hash (bounded memory — this is the iPhone crash
-    // fix). It must finish before uploading starts, because its results
-    // decide the deterministic upload_id, the whole-file claim, and which
-    // already-uploaded chunks can be skipped.
-    let hashResult = null;
-    if (note) note.textContent = fill(S.hashing, { pct: 0 });
-    try {
-      hashResult = await hashFileStreaming(file,
-        (frac) => { if (note) note.textContent = fill(S.hashing, { pct: Math.floor(frac * 100) }); },
-        () => state.paused);
-    } catch (e) { hashResult = null; }
+    // Send first, hash in parallel — whichever finishes first wins:
+    //  - uploads finish first    -> kill the hash worker, merge the chunks
+    //    (the common case for a new file; no hash wait at all, and no
+    //    wasted hashing after the last byte is sent);
+    //  - hash finishes + claim hit -> cancel the workers, merge via the
+    //    claim (server already has these exact bytes; stop hashing and
+    //    stop sending — only in-flight chunks may still land);
+    //  - hash finishes + miss    -> keep uploading (already in flight).
+    // The background pass is whole-only (single hasher, worker thread):
+    // per-chunk hashes for matching/pins come from the workers' native
+    // just-in-time hashes above, not from a second slow hasher pass.
     let claim = null;
-    if (hashResult) {
-      uploadId = uuidFromSha256(hashResult.sha256);
-      claim = await tryClaim(hashResult.sha256);
-    }
-    if (claim) {
-      state.cancelled = true;
-      state.sentBytes = file.size;
-      state.done = total;
-      render();
-    } else {
-      // Phase 2: match chunks left on the server by an earlier (possibly
-      // crashed/interrupted) attempt of this same file. The server only
-      // reports indexes whose stored part hash+size matches ours, so a
-      // partial/corrupt part is re-uploaded, never trusted blindly.
-      if (hashResult) {
-        try {
-          if (note) note.textContent = S.checkChunks;
-          const m = mergeUrl || "";
-          const chunksUrl = m.includes("/api/share/merge_chunks") ? "/api/share/check_chunks"
-            : m.includes("/api/public/merge_chunks") ? "/api/public/check_chunks" : "/api/check_chunks";
-          const cbody = {
-            upload_id: uploadId,
-            chunks: hashResult.chunkHashes.map((h, i) => ({ index: i, sha256: h, size: chunkSizeAt(i) })),
-          };
-          const tok2 = fieldValue(form, "token");
-          if (tok2) cbody.token = tok2;
-          const cres = await postJSON(chunksUrl, cbody);
-          (cres.have || []).forEach((i) => {
-            if (i >= 0 && i < total && !state.have.has(i)) {
-              state.have.add(i);
-              state.sentBytes += chunkSizeAt(i);
-              noteChunkDone(i, false);
-            }
-          });
-          if (state.have.size && note) note.textContent = fill(S.chunksSkipped, { n: state.have.size });
+    const hashSignal = { cancelled: false, terminate: null };
+    const cancelHash = () => {
+      hashSignal.cancelled = true;
+      if (hashSignal.terminate) { try { hashSignal.terminate(); } catch (e) { /* already gone */ } }
+    };
+    if (note) note.textContent = S.checkHash;
+    const hashRace = (async () => {
+      try {
+        const hr = await hashFileStreaming(file, null, () => state.paused,
+          { wholeOnly: true, signal: hashSignal });
+        if (!hr || !hr.sha256 || hashSignal.cancelled) return null;
+        const c = await tryClaim(hr.sha256);
+        if (c) {
+          claim = c;
+          state.cancelled = true;
+          state.sentBytes = file.size;
+          state.done = total;
           render();
-        } catch (e) { /* probe failed: upload everything, as before */ }
-      }
-      // Phase 3: upload only the missing chunks.
-      addWorkers(Math.min(THREADS, total));
+        }
+        return c;
+      } catch (e) { return null; }
+    })();
+    addWorkers(Math.min(THREADS, total));
+    const first = await Promise.race([
+      allDone.then(() => "upload"),
+      hashRace.then((c) => (c ? "claim" : "hash")),
+    ]);
+    if (first === "upload") {
+      cancelHash();  // all bytes sent: hashing more would be pure waste
+    } else {
+      // Claim hit (workers wind down on state.cancelled) or hash miss
+      // (workers keep going): either way, wait for the workers to settle.
       await allDone;
+      if (first === "claim") cancelHash();
     }
     clearInterval(speedTimer);
     if (state.failed && !claim) {
@@ -785,8 +848,10 @@
       if (token) body.token = token;
       // Let the server verify every stored part against our chunk hashes
       // at merge time; a mismatched part is rejected (and dropped there),
-      // never silently assembled into a wrong file.
-      if (!claim && hashResult) body.chunk_hashes = hashResult.chunkHashes;
+      // never silently assembled into a wrong file. Pins come from the
+      // workers' just-in-time native hashes (all chunks must have one).
+      const pins = !claim && chunkHashes.every(Boolean) ? chunkHashes : null;
+      if (pins) body.chunk_hashes = pins;
       const doMerge = async () => {
         const res = await fetch(mergeUrl, {
           method: "POST",
@@ -803,7 +868,7 @@
       } catch (firstErr) {
         // Server dropped a part whose hash did not match: re-upload just
         // that chunk and merge once more.
-        const mm = !claim && hashResult ? String(firstErr.message || "").match(/Chunk (\d+) hash mismatch/) : null;
+        const mm = pins ? String(firstErr.message || "").match(/Chunk (\d+) hash mismatch/) : null;
         if (!mm) throw firstErr;
         const bad = parseInt(mm[1], 10);
         const fd = new FormData();
