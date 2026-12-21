@@ -647,9 +647,9 @@ def uploaded_chunk_indexes(
     sha256 both match, so a partial write or a part left by a *different*
     file reusing the id is reported missing and re-uploaded — the client
     never has to trust the mere existence of part_<i>. This is what makes
-    browser retries resume instead of re-sending every chunk: after a
-    crash the browser derives the same upload_id from the file hash and
-    asks here.
+    browser retries resume instead of re-sending every chunk: the browser
+    derives the same upload_id from file metadata (name+size+mtime) on a
+    retry and asks here per chunk.
     """
     validate_upload_id(upload_id)
     if not re.fullmatch(r"[a-z]+", prefix or ""):
@@ -674,6 +674,177 @@ def uploaded_chunk_indexes(
         if file_sha256(part) == sha256.lower():
             have.append(int(index))
     return sorted(have)
+
+
+# ---- server-first-bytes dedupe watch (SSE challenge) ----
+# The browser sends its first chunk immediately (no whole-file hash on the
+# phone — a 1.6 GB pure-JS hash took ~90 s there). The server does the
+# searching: blobs of the stated total size whose prefix matches the first
+# chunk are candidates; for a candidate it issues the usual random-slice
+# claim challenge over SSE, the browser replies with just that slice via
+# /api/claim_proof, and on a match the server pushes "claimed" so the
+# browser stops uploading and merges via the claim. All calculation is on
+# the server; the phone only ever sends bytes it was already sending plus
+# one challenged slice.
+_watch_lock = threading.Lock()
+_watch: dict[str, dict[str, Any]] = {}
+_WATCH_MAX_SCAN = 256  # same-size candidates examined per first-chunk search
+
+
+def _watch_key(prefix: str, upload_id: str) -> str:
+    return f"{prefix}:{upload_id}"
+
+
+def _watch_prune(now: float) -> None:
+    for k in [k for k, v in _watch.items() if v["exp"] < now]:
+        _watch.pop(k, None)
+
+
+def watch_open(prefix: str, upload_id: str) -> dict[str, Any]:
+    """Get (or create) the SSE watch session for one in-flight upload."""
+    validate_upload_id(upload_id)
+    if not re.fullmatch(r"[a-z]+", prefix or ""):
+        raise HTTPException(400, "Invalid chunk prefix")
+    key = _watch_key(prefix, upload_id)
+    now = time.time()
+    with _watch_lock:
+        _watch_prune(now)
+        s = _watch.get(key)
+        if s is None:
+            s = {
+                "queue": asyncio.Queue(maxsize=32),
+                "claim_id": None,
+                "sha256": None,
+                "size": None,
+                "searched": False,
+                "exp": now + CLAIM_TTL,
+            }
+            _watch[key] = s
+        else:
+            s["exp"] = now + CLAIM_TTL  # sliding: a reconnect extends it
+        return s
+
+
+def _watch_push(session: dict[str, Any], event: dict[str, Any]) -> None:
+    try:
+        session["queue"].put_nowait(event)
+    except asyncio.QueueFull:
+        pass  # a stalled watcher loses events; merge/endpoints still work
+
+
+def find_blob_by_prefix(first_bytes: bytes, total_size: int) -> str | None:
+    """Stored blob with exactly `total_size` bytes starting with first_bytes.
+
+    Server-side search so clients never hash whole files: candidates are
+    bin-store blobs of the stated size (cheap stat filter); at most
+    _WATCH_MAX_SCAN of those have their first bytes compared. Returns the
+    file_id (its sha256) or None. Synchronous file IO — call via to_thread.
+    """
+    if total_size <= 0 or not first_bytes or total_size < len(first_bytes):
+        return None
+    if total_size == len(first_bytes):
+        fid = hashlib.sha256(first_bytes).hexdigest()
+        try:
+            return fid if os.path.getsize(bin_path(fid)) == total_size else None
+        except (OSError, HTTPException):
+            return None
+    head_len = min(len(first_bytes), 4 * 1024 * 1024)
+    examined = 0
+    for root, _dirs, files in os.walk(settings.bin_dir):
+        for fn in files:
+            if not HASH_ID_RE.fullmatch(fn):
+                continue
+            path = os.path.join(root, fn)
+            try:
+                if os.path.getsize(path) != total_size:
+                    continue
+                examined += 1
+                if examined > _WATCH_MAX_SCAN:
+                    return None  # too many same-size blobs: give up, upload normally
+                with open(path, "rb") as f:
+                    head = f.read(head_len)
+            except OSError:
+                continue
+            if len(head) == head_len and secrets.compare_digest(head, first_bytes[:head_len]):
+                return fn
+    return None
+
+
+async def watch_search_first_chunk(
+    prefix: str, upload_id: str, first_bytes: bytes, total_size: int
+) -> None:
+    """Run the candidate search for a just-arrived first chunk (once only).
+
+    Pushes {"type":"challenge", claim_id, offset, length, sha256, size} on
+    a candidate (claim created via begin_claim, so possession still has to
+    be proven with the challenged slice), else {"type":"nomatch"}.
+    """
+    try:
+        session = watch_open(prefix, upload_id)
+    except HTTPException:
+        return
+    with _watch_lock:
+        if session["searched"] or session["claim_id"]:
+            return
+        session["searched"] = True
+    fid = await asyncio.to_thread(find_blob_by_prefix, first_bytes, int(total_size))
+    resp = begin_claim(fid, int(total_size)) if fid else None
+    if not resp:
+        _watch_push(session, {"type": "nomatch"})
+        return
+    with _watch_lock:
+        session["claim_id"] = resp["claim_id"]
+        session["sha256"] = fid
+        session["size"] = int(total_size)
+        session["exp"] = time.time() + CLAIM_TTL
+    _watch_push(session, {
+        "type": "challenge",
+        "claim_id": resp["claim_id"],
+        "offset": resp["offset"],
+        "length": resp["length"],
+        "sha256": fid,
+        "size": int(total_size),
+    })
+
+
+def watch_mark_claimed(claim_id: str) -> str | None:
+    """After a successful claim_proof: push "claimed" to the upload's watcher.
+
+    Returns the session's sha256 (the claimed file_id) or None."""
+    now = time.time()
+    with _watch_lock:
+        _watch_prune(now)
+        for s in _watch.values():
+            if s.get("claim_id") == claim_id and s.get("sha256"):
+                sha = s["sha256"]
+                _watch_push(s, {
+                    "type": "claimed",
+                    "claim_id": claim_id,
+                    "sha256": sha,
+                    "size": s.get("size"),
+                })
+                return sha
+    return None
+
+
+async def watch_event_stream(session: dict[str, Any]):
+    """SSE body for one watch session: events as `data: {...}` lines,
+    `: ping` keepalive comments every 15 s, ends after a "claimed" event
+    or when the session expires. The leading comment flushes headers and
+    proxy buffers so EventSource fires promptly."""
+    yield ": connected\n\n"
+    queue = session["queue"]
+    while True:
+        try:
+            event = await asyncio.wait_for(queue.get(), timeout=15)
+        except asyncio.TimeoutError:
+            if time.time() > session["exp"]:
+                return
+            yield ": ping\n\n"
+            continue
+        yield f"data: {json.dumps(event)}\n\n"
+        if event.get("type") == "claimed":
+            return
 
 
 def assemble_chunks(

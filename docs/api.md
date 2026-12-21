@@ -52,18 +52,21 @@ curl -F file=@photo.jpg -F 'description=2026 澎湖行' http://localhost:20042/a
 `filename`、`total_chunks`、選填 `folder`（id 或名稱）、選填
 `description`）合併，回傳與單次上傳相同。
 
-中斷後續傳：瀏覽器先送分段、背景（Web Worker）以 1 MiB 切片串流計算
-sha256（不把整檔讀進記憶體，那正是 iOS Safari 上傳時當掉的原因；手機上
-純 JS 算 1.6 GB 約需 90 秒，不能擋住上傳）。上傳與雜湊競速：先傳完就
-取消雜湊直接合併；先算完且伺服器整檔 claim 命中就取消上傳改走 claim。
-`upload_id` 由檔名+大小+mtime 立即推導，每個分段送出前以原生 WebCrypto
-算該段 sha256 並呼叫 `POST /api/public/check_chunks`（JSON：`upload_id`、
-`chunks=[{"index": i, "sha256": 分段sha256, "size": 位元組}]`）比對，回傳
-`{"have": [已存在的 index]}`——只有 hash 與 size 都對上的 part 才跳過不傳
-（私人版 `/api/check_chunks`、分享版 `/api/share/check_chunks` 加
-`token`）。合併時也可帶 `chunk_hashes`（每段一個 sha256）：儲存的 part
-對不上會被丟棄並以 409 `Chunk i hash mismatch` 拒絕合併，不會默默組出
-錯誤檔案。
+中斷後續傳／去重（計算全在伺服器）：瀏覽器立即送出分段——不把整檔讀進
+記憶體（那正是 iOS Safari 當掉的原因），也不整檔雜湊（手機純 JS 算
+1.6 GB 約 90 秒）。瀏覽器開啟 SSE watch（`GET /api/public/upload-watch
+?upload_id=<id>`），每個分段帶上整檔 `total_size`；chunk 0 到達時伺服器
+在 blob store 搜尋同大小且開頭位元組相符的檔案，命中就透過 SSE 推
+`{"type":"challenge","claim_id":...,"offset":...,"length":...,"sha256":...}`，
+瀏覽器只回傳那一小段隨機切片到 `/api/claim_proof`；伺服器驗證後推
+`{"type":"claimed",...}`，瀏覽器隨即停止上傳、以 claim 合併，幾乎沒傳就
+標示完成。無候選則推 `{"type":"nomatch"}` 繼續上傳（私人 watch：
+`/api/check-upload-watch`；分享版 `/api/share/upload-watch` 加 `token`）。
+另外每個分段送出前仍以原生 WebCrypto 算該段 sha256 呼叫
+`POST /api/public/check_chunks` 比對（只有 hash 與 size 都對上的 part 才
+跳過），中斷重試不重傳已到達的分段。合併時也可帶 `chunk_hashes`（每段
+一個 sha256）：儲存的 part 對不上會被丟棄並以 409 `Chunk i hash mismatch`
+拒絕合併，不會默默組出錯誤檔案。
 
 ### `POST /api/public/folder/rename`（管理員）
 

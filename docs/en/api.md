@@ -59,17 +59,21 @@ Chunked upload (browsers use it automatically). POST the parts in parallel
 (`upload_id`, `filename`, `total_chunks`, optional `folder` (id or name),
 optional `description`) to merge. The response matches the single-POST upload.
 
-Resuming: the browser starts sending immediately and hashes in the
-background (Web Worker, 1 MiB slices — never the whole file in memory,
-which crashed iOS Safari). Upload and hash race: if uploading finishes
-first, hashing is cancelled; if the hash finishes first and the
-whole-file claim matches, uploading is cancelled instead. `upload_id`
-comes instantly from name+size+mtime, and each chunk is natively hashed
-and matched just-in-time via `POST /api/public/check_chunks` (JSON:
-`upload_id`, `chunks=[{"index": i, "sha256": <chunk sha>, "size": <bytes>}]`);
-it replies `{"have": [indexes]}`, counting a part only when its stored
-hash and size match, so resumed chunks are skipped (private:
-`/api/check_chunks`; share: `/api/share/check_chunks` with `token`).
+Resuming / dedupe (all calculation server-side): the browser sends chunks
+immediately — it never hashes the whole file (that took ~90 s for 1.6 GB
+on a phone, and loading it whole crashed iOS Safari). It opens an SSE
+watch (`GET /api/public/upload-watch?upload_id=<id>`) and sends the file's
+`total_size` with each chunk; when chunk 0 lands the server searches its
+blob store for a same-size file whose prefix matches and pushes
+`{"type":"challenge","claim_id":...,"offset":...,"length":...,"sha256":...}`.
+The browser replies with just that random slice via `/api/claim_proof`;
+on a match the server pushes `{"type":"claimed",...}`, the browser stops
+uploading and merges via the claim — done after almost no bytes. No
+candidate: `{"type":"nomatch"}` and the upload continues (private watch:
+`/api/check-upload-watch`; share: `/api/share/upload-watch` with `token`).
+Each chunk is also natively hashed and matched just-in-time via
+`POST /api/public/check_chunks` (`{"have":[indexes]}` only for parts whose
+stored hash+size match), so chunks from a crashed attempt are skipped.
 Merge also accepts optional `chunk_hashes` (one sha256 per chunk): a
 mismatched stored part is dropped and the merge fails with
 409 `Chunk i hash mismatch` instead of assembling a wrong file.

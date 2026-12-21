@@ -65,6 +65,10 @@ from ..storage import (
     validate_file_id,
     validate_public_id,
     validate_upload_id,
+    watch_event_stream,
+    watch_mark_claimed,
+    watch_open,
+    watch_search_first_chunk,
     zip_stream_request,
 )
 from ..i18n import lang_for, t
@@ -383,8 +387,14 @@ async def public_chunk(
     upload_id: str = Form(...),
     index: int = Form(...),
     filename: str = Form(...),
+    total_size: Optional[str] = Form(None),
 ):
-    """One chunk of a public chunked upload. Returns the bandwidth verdict."""
+    """One chunk of a public chunked upload. Returns the bandwidth verdict.
+
+    `total_size` (the whole file's size, browsers send it) lets the server
+    search its blob store by the first chunk's bytes the moment chunk 0
+    lands and push a claim challenge over the upload-watch SSE stream —
+    all matching calculation happens server-side, never on the phone."""
     ip = client_ip(request)
     validate_upload_id(upload_id)
     if index < 0 or index >= settings.max_chunked_parts:
@@ -396,6 +406,16 @@ async def public_chunk(
     cdir = chunk_dir("pub", upload_id)
     with open(os.path.join(cdir, f"part_{index}"), "wb") as f:
         f.write(data)
+    if index == 0 and total_size:
+        try:
+            total = int(total_size)
+        except ValueError:
+            total = 0
+        if total > 0:
+            try:
+                await watch_search_first_chunk("pub", upload_id, data, total)
+            except Exception:
+                pass  # the search must never break the upload itself
     if request.session.get("auth"):
         # Signed-in callers are exempt from the anonymous bandwidth throttle,
         # mirroring the private chunk endpoint — no 90 Mbps cap for the owner.
@@ -437,13 +457,35 @@ async def public_check_chunks(payload: ChunkCheckPayload):
     }
 
 
+@router.get("/api/public/upload-watch")
+async def public_upload_watch(upload_id: str):
+    """SSE stream for one public upload's server-side dedupe search.
+
+    Events: {"type":"challenge", claim_id, offset, length, sha256, size}
+    when the first chunk matched a stored blob (reply with that slice via
+    /api/claim_proof), {"type":"claimed", ...} once the proof verifies
+    (browser stops uploading and merges via the claim), {"type":"nomatch"}
+    when nothing matched (upload continues as normal)."""
+    validate_upload_id(upload_id)
+    session = watch_open("pub", upload_id)
+    return StreamingResponse(
+        watch_event_stream(session),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.post("/api/claim_proof")
 async def claim_proof(claim_id: str = Form(...), file_chunk: UploadFile = File(...)):
-    """Verify the challenged slice against the stored blob (see check_hash)."""
+    """Verify the challenged slice against the stored blob (see check_hash).
+
+    On success the owning upload's SSE watcher (if any) is told "claimed"
+    so a browser that is still uploading the file stops immediately."""
     data = await file_chunk.read()
     await file_chunk.close()
     ok = claim_prove(claim_id, data)
-    return JSONResponse({"ok": ok}, status_code=200 if ok else 403)
+    sha = watch_mark_claimed(claim_id) if ok else None
+    return JSONResponse({"ok": ok, "sha256": sha}, status_code=200 if ok else 403)
 
 
 @router.post("/api/public/merge_chunks")
@@ -884,7 +926,7 @@ async def public_upload_from_url(request: Request, payload: UrlUploadPayload):
         if os.path.exists(dest):
             os.remove(dest)
         raise
-    except (httpx.HTTPError, OSError):
+    except (httpx.HTTPError, httpx.InvalidURL, OSError):
         if os.path.exists(dest):
             os.remove(dest)
         raise HTTPException(400, "Could not fetch that URL through the proxy")

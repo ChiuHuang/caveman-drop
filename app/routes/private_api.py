@@ -63,6 +63,9 @@ from ..storage import (
     uploaded_chunk_indexes,
     validate_public_id,
     validate_upload_id,
+    watch_event_stream,
+    watch_open,
+    watch_search_first_chunk,
     zip_stream_request,
 )
 from ..i18n import lang_for, t
@@ -543,6 +546,7 @@ async def upload_chunk(
     upload_id: str = Form(...),
     index: int = Form(...),
     filename: str = Form(...),
+    total_size: Optional[str] = Form(None),
 ):
     _check_private(request)
     ip = client_ip(request)
@@ -557,6 +561,16 @@ async def upload_chunk(
     cdir = chunk_dir("priv", upload_id)
     with open(os.path.join(cdir, f"part_{index}"), "wb") as f:
         f.write(data)
+    if index == 0 and total_size:
+        try:
+            total = int(total_size)
+        except ValueError:
+            total = 0
+        if total > 0:
+            try:
+                await watch_search_first_chunk("priv", upload_id, data, total)
+            except Exception:
+                pass  # the search must never break the upload itself
     if authed:
         return {
             "ok": True, "throttled": False, "threads": 16,
@@ -612,6 +626,42 @@ async def share_check_chunks(payload: ShareChunkCheckPayload):
             [(c.index, c.sha256, c.size) for c in payload.chunks],
         )
     }
+
+
+@router.get("/api/check-upload-watch")
+async def private_upload_watch(request: Request, upload_id: str):
+    """SSE dedupe watch for private uploads (auth required). See
+    /api/public/upload-watch for the event protocol."""
+    _check_private(request)
+    validate_upload_id(upload_id)
+    session = watch_open("priv", upload_id)
+    return StreamingResponse(
+        watch_event_stream(session),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/api/share/upload-watch")
+async def share_upload_watch(upload_id: str, token: str):
+    """SSE dedupe watch for share-link uploads (upload-capable tokens).
+
+    Share uploads travel through the public chunk endpoint, so their
+    watch sessions live under the "pub" prefix."""
+    share = get_share(token)
+    if not share:
+        raise HTTPException(404, "Share not found")
+    if share.get("mode") not in ("upload", "both"):
+        raise HTTPException(403, "This link does not allow uploads")
+    if share["folder_id"] not in get_private_folders():
+        raise HTTPException(404, "Folder not found")
+    validate_upload_id(upload_id)
+    session = watch_open("pub", upload_id)
+    return StreamingResponse(
+        watch_event_stream(session),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/api/share/check_hash")

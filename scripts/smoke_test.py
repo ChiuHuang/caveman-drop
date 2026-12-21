@@ -747,29 +747,96 @@ assert anon2.post("/api/check_chunks", headers=J, json={"upload_id": _puuid, "ch
     {"index": 0, "sha256": _hl.sha256(b"privpart").hexdigest(), "size": 8}]}).status_code == 401
 print("chunk matching / resume + merge pins OK")
 
-# --- browser JS: streaming hash (no whole-file arrayBuffer), deterministic id ---
+# --- server-first-bytes SSE dedupe: server searches, challenges, claims ---
+_st._upload_log.clear()
+_watch_content = b"watch-me-first-bytes " * 2000
+_wfid = _hl.sha256(_watch_content).hexdigest()
+_wup = c.post("/api/public/upload", headers=J, files={"file": ("watch.bin", _watch_content)})
+assert _wup.json()["file_id"] == _wfid, _wup.text
+from app.storage import (
+    claim_prove as _claim_prove,
+    find_blob_by_prefix as _find_prefix,
+    watch_mark_claimed as _watch_claimed,
+    watch_open as _watch_open,
+    watch_search_first_chunk as _watch_search,
+)
+import asyncio as _asyncio
+assert _find_prefix(_watch_content[:4096], len(_watch_content)) == _wfid
+assert _find_prefix(_watch_content, len(_watch_content)) == _wfid  # exact single-send path
+assert _find_prefix(b"WRONG" * 1000, len(_watch_content)) is None
+assert _find_prefix(_watch_content[:4096], len(_watch_content) + 1) is None
+assert _find_prefix(_watch_content[:4096], 0) is None
+
+
+async def _watch_flow():
+    _uid = str(uuid.uuid4())
+    _sess = _watch_open("pub", _uid)
+    await _watch_search("pub", _uid, _watch_content[:4096], len(_watch_content))
+    _ev = await _asyncio.wait_for(_sess["queue"].get(), 5)
+    assert _ev["type"] == "challenge" and _ev["sha256"] == _wfid, _ev
+    _proof = _watch_content[_ev["offset"]:_ev["offset"] + _ev["length"]]
+    assert _claim_prove(_ev["claim_id"], _proof), "challenged slice must prove possession"
+    assert _watch_claimed(_ev["claim_id"]) == _wfid
+    _ev2 = await _asyncio.wait_for(_sess["queue"].get(), 5)
+    assert _ev2["type"] == "claimed" and _ev2["sha256"] == _wfid, _ev2
+    # the search runs once per upload: a repeat first chunk queues nothing
+    await _watch_search("pub", _uid, _watch_content[:4096], len(_watch_content))
+    try:
+        await _asyncio.wait_for(_sess["queue"].get(), 0.3)
+        raise AssertionError("second search must not queue another challenge")
+    except _asyncio.TimeoutError:
+        pass
+
+
+_asyncio.run(_watch_flow())
+
+
+async def _watch_nomatch_flow():
+    _uid = str(uuid.uuid4())
+    _sess = _watch_open("pub", _uid)
+    await _watch_search("pub", _uid, b"nope" * 1000, len(_watch_content))
+    _ev = await _asyncio.wait_for(_sess["queue"].get(), 5)
+    assert _ev["type"] == "nomatch", _ev
+
+
+_asyncio.run(_watch_nomatch_flow())
+# the chunk endpoint itself drives the search when total_size is sent
+_wuid3 = str(uuid.uuid4())
+_ck = c.post("/api/public/chunk", headers=J,
+             files={"file_chunk": ("c", _watch_content[:4096])},
+             data={"upload_id": _wuid3, "index": "0", "filename": "watch.bin",
+                   "total_size": str(len(_watch_content))})
+assert _ck.status_code == 200, _ck.text
+_sess3 = _watch_open("pub", _wuid3)
+assert _sess3["sha256"] == _wfid and _sess3["claim_id"], "chunk 0 must trigger the server search"
+# SSE endpoints: bad id, auth, and a live stream opening
+assert c.get("/api/public/upload-watch", params={"upload_id": "nope"}, headers=J).status_code == 400
+assert anon2.get("/api/check-upload-watch", params={"upload_id": str(uuid.uuid4())},
+                 headers=J).status_code == 401
+with c.stream("GET", "/api/public/upload-watch",
+              params={"upload_id": str(uuid.uuid4())}, headers=J) as _wr:
+    assert _wr.status_code == 200 and "text/event-stream" in _wr.headers["content-type"]
+    assert next(_wr.iter_lines()) == ": connected"
+print("server-first-bytes SSE dedupe OK")
+
+# --- browser JS: no whole-file hashing on the phone; SSE + JIT matching ---
 _js = open("app/static/app.js", encoding="utf-8").read()
 assert "await file.arrayBuffer()" not in _js, "whole-file load crashes iOS Safari"
-assert "hashFileStreaming" in _js and "uuidFromSha256" in _js
-assert "check_chunks" in _js and "chunk_hashes" in _js and "state.have.add" in _js
-# send-first race: upload starts immediately (provisional id from metadata,
-# per-chunk native hash matched just-in-time); the background whole-hash
-# can be cancelled when the upload finishes first (or vice versa).
+assert "hashFileStreaming" not in _js and "hash-worker" not in _js, "phone must not hash whole files"
+assert "EventSource" in _js and "upload-watch" in _js and "total_size" in _js
+assert "claim_proof" in _js and "setClaim" in _js
 assert "provisionalUploadId" in _js and "sha256HexOfChunk" in _js
-assert "wholeOnly" in _js and "cancelHash" in _js and "hashSignal" in _js
-assert "wholeOnly" in open("app/static/hash-worker.js", encoding="utf-8").read()
-# hashing runs in a Web Worker (main thread stays responsive on iOS), with
-# the shared hasher in sha256.js; iOS upload concurrency is capped low.
-assert "hash-worker.js" in _js and "IS_IOS" in _js and "MAX_THREADS" in _js
+assert "check_chunks" in _js and "chunk_hashes" in _js and "state.have.add" in _js
+assert "IS_IOS" in _js and "MAX_THREADS" in _js
 assert "function makeSha256" in open("app/static/sha256.js", encoding="utf-8").read()
-assert "importScripts" in open("app/static/hash-worker.js", encoding="utf-8").read()
 # static assets revalidate (no heuristic freshness) and pages version them,
 # so a phone can never keep running a stale pre-fix app.js after a deploy.
 _st_js = c.get("/static/app.js", headers=J)
 assert _st_js.headers.get("cache-control") == "no-cache", _st_js.headers
+assert not os.path.exists("app/static/hash-worker.js"), "hash worker retired: server does the calcs"
 _page = c.get("/upload", headers=B).text
 assert "/static/app.js?v=" in _page and "/static/sha256.js?v=" in _page, "static URLs must be versioned"
-print("streaming-hash browser code OK")
+print("server-calc browser code OK")
 
 # --- shared blob: deleting one entry/link must not break the others ---
 _sb = b"shared everywhere content " * 500
