@@ -60,6 +60,7 @@ from ..storage import (
     stream_download,
     tag_ip,
     tagged_threads,
+    uploaded_chunk_indexes,
     validate_public_id,
     validate_upload_id,
     zip_stream_request,
@@ -82,6 +83,8 @@ class MergePayload(BaseModel):
     # Hash-claim fast path: verified claim_id + sha256 instead of chunks.
     sha256: Optional[str] = None
     claim_id: Optional[str] = None
+    # Optional per-part sha256 pin (see assemble_chunks): 409 + drop on mismatch.
+    chunk_hashes: Optional[list[str]] = None
 
 
 class HashCheckPayload(BaseModel):
@@ -90,6 +93,21 @@ class HashCheckPayload(BaseModel):
 
 
 class ShareHashCheckPayload(HashCheckPayload):
+    token: str
+
+
+class ChunkHashEntry(BaseModel):
+    index: int
+    sha256: str
+    size: Optional[int] = None
+
+
+class ChunkCheckPayload(BaseModel):
+    upload_id: str
+    chunks: list[ChunkHashEntry] = []
+
+
+class ShareChunkCheckPayload(ChunkCheckPayload):
     token: str
 
 
@@ -125,6 +143,7 @@ class ShareMergePayload(BaseModel):
     token: str
     sha256: Optional[str] = None
     claim_id: Optional[str] = None
+    chunk_hashes: Optional[list[str]] = None
 
 
 class MovePayload(BaseModel):
@@ -393,7 +412,7 @@ async def share_merge_chunks(request: Request, payload: ShareMergePayload):
         fid, written = payload.sha256, claimed_size
     else:
         cdir = _os.path.join(settings.tmp_dir, f"pub_{payload.upload_id}")
-        fid, written = assemble_chunks(cdir, payload.total_chunks, None)
+        fid, written = assemble_chunks(cdir, payload.total_chunks, None, expected_chunk_hashes=payload.chunk_hashes)
     content_type = _mime.guess_type(payload.filename)[0] or "application/octet-stream"
     save_entry(
         settings.upload_dir,
@@ -558,6 +577,43 @@ async def private_check_hash(request: Request, payload: HashCheckPayload):
     return {"exists": resp is not None, **(resp or {})}
 
 
+@router.post("/api/check_chunks")
+async def private_check_chunks(request: Request, payload: ChunkCheckPayload):
+    """Resume probe for private uploads (auth required).
+
+    Replies with the chunk indexes whose stored part hash+size matches what
+    the client computed, so a retry skips chunks a crashed attempt already
+    delivered. See /api/public/check_chunks."""
+    _check_private(request)
+    return {
+        "have": uploaded_chunk_indexes(
+            "priv", payload.upload_id,
+            [(c.index, c.sha256, c.size) for c in payload.chunks],
+        )
+    }
+
+
+@router.post("/api/share/check_chunks")
+async def share_check_chunks(payload: ShareChunkCheckPayload):
+    """Resume probe for uploads through a share link (upload-capable tokens).
+
+    Share uploads travel through the public chunk endpoint, so their parts
+    live under the "pub" prefix like /api/public/check_chunks."""
+    share = get_share(payload.token)
+    if not share:
+        raise HTTPException(404, "Share not found")
+    if share.get("mode") not in ("upload", "both"):
+        raise HTTPException(403, "This link does not allow uploads")
+    if share["folder_id"] not in get_private_folders():
+        raise HTTPException(404, "Folder not found")
+    return {
+        "have": uploaded_chunk_indexes(
+            "pub", payload.upload_id,
+            [(c.index, c.sha256, c.size) for c in payload.chunks],
+        )
+    }
+
+
 @router.post("/api/share/check_hash")
 async def share_check_hash(payload: ShareHashCheckPayload):
     """Dedupe probe for uploads through a share link (upload-capable tokens only)."""
@@ -593,7 +649,7 @@ async def merge_chunks(request: Request, payload: MergePayload):
         fid, written = payload.sha256, claimed_size
     else:
         cdir = os.path.join(settings.tmp_dir, f"priv_{payload.upload_id}")
-        fid, written = assemble_chunks(cdir, payload.total_chunks, None)
+        fid, written = assemble_chunks(cdir, payload.total_chunks, None, expected_chunk_hashes=payload.chunk_hashes)
     _, ext = os.path.splitext(payload.filename)
     content_type = mimetypes.guess_type(payload.filename)[0] or "application/octet-stream"
     save_entry(

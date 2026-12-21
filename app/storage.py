@@ -637,20 +637,69 @@ def chunk_dir(prefix: str, upload_id: str) -> str:
     return d
 
 
+def uploaded_chunk_indexes(
+    prefix: str, upload_id: str, expected: list[tuple[int, str, int | None]]
+) -> list[int]:
+    """Which expected chunks are already stored for this upload.
+
+    `expected` is [(index, sha256, size|None), ...] as the client computed
+    them. A part only counts as present when its size and its actual
+    sha256 both match, so a partial write or a part left by a *different*
+    file reusing the id is reported missing and re-uploaded — the client
+    never has to trust the mere existence of part_<i>. This is what makes
+    browser retries resume instead of re-sending every chunk: after a
+    crash the browser derives the same upload_id from the file hash and
+    asks here.
+    """
+    validate_upload_id(upload_id)
+    if not re.fullmatch(r"[a-z]+", prefix or ""):
+        raise HTTPException(400, "Invalid chunk prefix")
+    if len(expected) > settings.max_chunked_parts:
+        raise HTTPException(400, "Too many chunks")
+    cdir = os.path.join(settings.tmp_dir, f"{prefix}_{upload_id}")
+    if not os.path.isdir(cdir):
+        return []
+    have: list[int] = []
+    for index, sha256, size in expected:
+        if not 0 <= int(index) < settings.max_chunked_parts:
+            raise HTTPException(400, "Chunk index out of range")
+        if not HASH_ID_RE.fullmatch(sha256 or ""):
+            raise HTTPException(400, "Invalid chunk sha256")
+        part = os.path.join(cdir, f"part_{index}")
+        try:
+            if size is not None and os.path.getsize(part) != int(size):
+                continue
+        except (OSError, TypeError, ValueError):
+            continue
+        if file_sha256(part) == sha256.lower():
+            have.append(int(index))
+    return sorted(have)
+
+
 def assemble_chunks(
     chunk_dirname: str,
     total_chunks: int,
     max_bytes: int | None,
     staging: str | None = None,
+    expected_chunk_hashes: list[str] | None = None,
 ) -> tuple[str, int]:
     """Concatenate part_0..N into the bin store keyed by sha256.
 
     Returns (file_id, bytes). `staging` holds the temporary copy (same volume as
     the bin store by default, so the final move is a rename). None = no cap.
+    `expected_chunk_hashes` optionally pins each part's sha256 (one per part,
+    in order): a part that does not match is dropped and the merge fails
+    with 409 naming it, instead of assembling a silently wrong file out of
+    a stale/foreign part left in the chunk dir.
     """
     limit = settings.max_chunked_parts
     if not 1 <= total_chunks <= limit:
         raise HTTPException(400, f"total_chunks must be 1..{limit}")
+    if expected_chunk_hashes is not None:
+        if len(expected_chunk_hashes) != total_chunks or any(
+            not HASH_ID_RE.fullmatch(h or "") for h in expected_chunk_hashes
+        ):
+            raise HTTPException(400, "chunk_hashes must be one sha256 per chunk")
     staging = staging or settings.tmp_dir
     os.makedirs(staging, exist_ok=True)
     dest = os.path.join(staging, f"asm_{os.getpid()}_{int(time.time() * 1000) % 10_000_000}")
@@ -662,6 +711,7 @@ def assemble_chunks(
                 part = os.path.join(chunk_dirname, f"part_{i}")
                 if not os.path.exists(part):
                     raise HTTPException(400, f"Missing chunk {i}")
+                part_digest = hashlib.sha256() if expected_chunk_hashes is not None else None
                 with open(part, "rb") as p:
                     while True:
                         c = p.read(1024 * 1024)
@@ -671,7 +721,17 @@ def assemble_chunks(
                         if max_bytes is not None and written > max_bytes:
                             raise HTTPException(413, "File exceeds the size limit")
                         digest.update(c)
+                        if part_digest is not None:
+                            part_digest.update(c)
                         out.write(c)
+                if part_digest is not None and part_digest.hexdigest() != expected_chunk_hashes[i].lower():
+                    # Drop the offending part so a retry re-checks/re-uploads
+                    # exactly this chunk instead of failing the same way.
+                    try:
+                        os.remove(part)
+                    except OSError:
+                        pass
+                    raise HTTPException(409, f"Chunk {i} hash mismatch")
         file_id = store_blob(dest, digest.hexdigest())
     except HTTPException:
         if os.path.exists(dest):

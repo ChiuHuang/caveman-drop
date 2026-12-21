@@ -61,6 +61,7 @@ from ..storage import (
     stream_download,
     tag_ip,
     tagged_threads,
+    uploaded_chunk_indexes,
     validate_file_id,
     validate_public_id,
     validate_upload_id,
@@ -83,11 +84,25 @@ class PublicMergePayload(BaseModel):
     # Hash-claim fast path: verified claim_id + sha256 instead of chunks.
     sha256: Optional[str] = None
     claim_id: Optional[str] = None
+    # Optional per-part sha256 pin: merge rejects (409) and drops a stored
+    # part whose bytes do not match, instead of assembling a wrong file.
+    chunk_hashes: Optional[list[str]] = None
 
 
 class HashCheckPayload(BaseModel):
     sha256: str
     size: int
+
+
+class ChunkHashEntry(BaseModel):
+    index: int
+    sha256: str
+    size: Optional[int] = None
+
+
+class ChunkCheckPayload(BaseModel):
+    upload_id: str
+    chunks: list[ChunkHashEntry] = []
 
 
 async def _receive_to_bin(
@@ -404,6 +419,24 @@ async def public_check_hash(payload: HashCheckPayload):
     return {"exists": resp is not None, **(resp or {})}
 
 
+@router.post("/api/public/check_chunks")
+async def public_check_chunks(payload: ChunkCheckPayload):
+    """Resume probe: which chunks of this upload are already stored?
+
+    The client sends the sha256 (+size) it computed for each chunk; the
+    server replies with the indexes whose stored part actually matches.
+    Browsers derive upload_id deterministically from the file hash, so a
+    retry after a crash/interruption finds the parts left behind and can
+    skip re-uploading them. Scripts with a random upload_id can use it too.
+    """
+    return {
+        "have": uploaded_chunk_indexes(
+            "pub", payload.upload_id,
+            [(c.index, c.sha256, c.size) for c in payload.chunks],
+        )
+    }
+
+
 @router.post("/api/claim_proof")
 async def claim_proof(claim_id: str = Form(...), file_chunk: UploadFile = File(...)):
     """Verify the challenged slice against the stored blob (see check_hash)."""
@@ -462,7 +495,7 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
             if claimed_size is not None:
                 fid, written = payload.sha256, claimed_size
             else:
-                fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size)
+                fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size, expected_chunk_hashes=payload.chunk_hashes)
             save_entry(fdir, fid, {**entry, "size": written})
             if not request.session.get("auth"):
                 bw_record(ip, folder_id, written)
@@ -490,7 +523,7 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
     if claimed_size is not None:
         fid, written = payload.sha256, claimed_size
     else:
-        fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size)
+        fid, written = assemble_chunks(cdir, payload.total_chunks, settings.max_file_size, expected_chunk_hashes=payload.chunk_hashes)
     save_entry(settings.single_dir, fid, {**entry, "size": written})
     if not request.session.get("auth"):
         bw_record(ip, None, written)

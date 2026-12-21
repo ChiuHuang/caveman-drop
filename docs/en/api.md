@@ -59,6 +59,18 @@ Chunked upload (browsers use it automatically). POST the parts in parallel
 (`upload_id`, `filename`, `total_chunks`, optional `folder` (id or name),
 optional `description`) to merge. The response matches the single-POST upload.
 
+Resuming: the browser streaming-hashes the file in 1 MiB slices (never
+loading it whole into memory — that is what crashed iOS Safari), derives
+`upload_id` deterministically from the file sha256, then asks
+`POST /api/public/check_chunks` (JSON: `upload_id`, `chunks=[{"index": i,
+"sha256": <chunk sha>, "size": <bytes>}]`) which chunks the server already
+holds; it replies `{"have": [indexes]}`, counting a part only when its
+stored hash and size match, so the browser re-uploads only the missing
+chunks (private: `/api/check_chunks`; share: `/api/share/check_chunks`
+with `token`). Merge also accepts optional `chunk_hashes` (one sha256 per
+chunk): a mismatched stored part is dropped and the merge fails with
+409 `Chunk i hash mismatch` instead of assembling a wrong file.
+
 ### `POST /api/public/folder/rename` (admin)
 
 ```bash

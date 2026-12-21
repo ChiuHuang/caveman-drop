@@ -52,6 +52,16 @@ curl -F file=@photo.jpg -F 'description=2026 澎湖行' http://localhost:20042/a
 `filename`、`total_chunks`、選填 `folder`（id 或名稱）、選填
 `description`）合併，回傳與單次上傳相同。
 
+中斷後續傳：瀏覽器以 1 MiB 切片串流計算 sha256（不把整檔讀進記憶體，
+那正是 iOS Safari 上傳時當掉的原因），`upload_id` 由檔案 sha256 確定性
+推導，再呼叫 `POST /api/public/check_chunks`（JSON：`upload_id`、
+`chunks=[{"index": i, "sha256": 分段sha256, "size": 位元組}]`）比對伺服器
+已存的分段，回傳 `{"have": [已存在的 index]}`——只有 hash 與 size 都對上的
+part 才算數，瀏覽器只補傳缺少的分段（私人版 `/api/check_chunks`、分享版
+`/api/share/check_chunks` 加 `token`）。合併時也可帶 `chunk_hashes`（每段
+一個 sha256）：儲存的 part 對不上會被丟棄並以 409 `Chunk i hash mismatch`
+拒絕合併，不會默默組出錯誤檔案。
+
 ### `POST /api/public/folder/rename`（管理員）
 
 ```bash

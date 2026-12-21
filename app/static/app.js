@@ -44,6 +44,8 @@
       save: "儲存", cancel: "取消", nameLabel: "名稱", driveTitle: "我的雲端",
       urlNeed: "請先輸入檔案網址", urlFail: "從網址上傳失敗：", urlUp: "從網址上傳",
       checkHash: "檢查是否已在伺服器上…", dedupeHit: "已在伺服器上，直接套用連結",
+      hashing: "雜湊計算中… {pct}%", checkChunks: "比對已上傳的分段…",
+      chunksSkipped: "伺服器已有 {n} 個分段，跳過重傳",
       permPick: "非擁有者的權限", permReadonly: "只能讀取", permUpload: "只能上傳",
       permBoth: "讀取＋上傳", sharePick: "分享連結的權限", permOk: "已更新權限",
       shareMode: "分享連結", qrTitle: "分享 QR 碼",
@@ -79,6 +81,8 @@
       save: "Save", cancel: "Cancel", nameLabel: "Name", driveTitle: "My drive",
       urlNeed: "Enter a file URL first", urlFail: "URL upload failed: ", urlUp: "URL upload",
       checkHash: "Checking if already on server…", dedupeHit: "Already on server — reusing its link",
+      hashing: "Hashing… {pct}%", checkChunks: "Matching uploaded chunks…",
+      chunksSkipped: "{n} chunks already on the server — skipped",
       permPick: "Permission for others", permReadonly: "Read only", permUpload: "Upload only",
       permBoth: "Read + upload", sharePick: "Link access", permOk: "Permission updated",
       shareMode: "Share link", qrTitle: "Share QR code",
@@ -338,20 +342,134 @@
     </mdui-card>`;
   }
 
-  // ---- SHA-256：WebCrypto 原生（硬體加速、非同步），不另寫純 JS 實作 ----
-  // WebCrypto only: hardware-accelerated and async. It needs the whole file
-  // as one ArrayBuffer (no streaming API exists), so on non-secure contexts
-  // or huge files where that fails, return null and the caller simply skips
-  // the dedupe fast path and uploads normally.
-  async function sha256HexOfFile(file) {
-    if (!window.isSecureContext || !crypto || !crypto.subtle) return null;
-    try {
-      const buf = await file.arrayBuffer();
-      const digest = await crypto.subtle.digest("SHA-256", buf);
-      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-    } catch (e) {
-      return null;
+  // ---- SHA-256：串流增量計算（不再把整檔讀進記憶體）----
+  // 舊版用 file.arrayBuffer() 把整檔載入再餵 WebCrypto：桌面沒問題，但
+  // iPhone Safari 單頁記憶體額度低，大檔（影片等）一讀就被系統 jetsam
+  // 殺掉整頁重整，看起來就是「按上傳瀏覽器就當掉」。WebCrypto 沒有增量
+  // 介面（digest 必須一次吃完整個 ArrayBuffer），所以這裡改用純 JS 增量
+  // 實作：一次只讀 1 MiB slice 餵進 hasher，記憶體占用有界、檔案多大都
+  // 不爆，slice 之間還 `await sleep(0)` 讓畫面有機會更新。同一遍也算每個
+  // 上傳分段（CHUNK）的 sha256，送伺服器比對「哪些分段已傳過」跳過重傳。
+  // Streaming/incremental SHA-256: WebCrypto has no incremental API, and
+  // digesting a whole-file ArrayBuffer OOM-crashes iOS Safari on big files.
+  // Feeding 1 MiB slices into a pure-JS hasher bounds memory to one slice.
+  const SHA256_K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+  const SHA256_INIT = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
+  function makeSha256() {
+    let H = new Uint32Array(SHA256_INIT);
+    const buf = new Uint8Array(64);
+    const W = new Uint32Array(64);
+    let bufLen = 0, total = 0;
+    function block(bytes, off) {
+      for (let t = 0; t < 16; t++) {
+        const i = off + t * 4;
+        W[t] = (bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3];
+      }
+      for (let t = 16; t < 64; t++) {
+        const w15 = W[t - 15], w2 = W[t - 2];
+        const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+        const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+        W[t] = (W[t - 16] + s0 + W[t - 7] + s1) | 0;
+      }
+      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (let t = 0; t < 64; t++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + SHA256_K[t] + W[t]) | 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
     }
+    function feedByte(b) {  // finalization padding only; `total` already counted
+      buf[bufLen++] = b;
+      if (bufLen === 64) { block(buf, 0); bufLen = 0; }
+    }
+    function update(data) {
+      total += data.length;
+      let off = 0;
+      if (bufLen > 0) {
+        const take = Math.min(64 - bufLen, data.length);
+        buf.set(data.subarray(0, take), bufLen);
+        bufLen += take; off += take;
+        if (bufLen === 64) { block(buf, 0); bufLen = 0; }
+      }
+      while (data.length - off >= 64) { block(data, off); off += 64; }
+      if (off < data.length) { buf.set(data.subarray(off), 0); bufLen = data.length - off; }
+    }
+    function digestHex() {  // finalize, then reset so the hasher can be reused
+      const bitLen = total * 8;
+      const hi = Math.floor(bitLen / 4294967296), lo = bitLen % 4294967296;
+      feedByte(0x80);
+      while (bufLen !== 56) feedByte(0);
+      feedByte((hi >>> 24) & 255); feedByte((hi >>> 16) & 255);
+      feedByte((hi >>> 8) & 255); feedByte(hi & 255);
+      feedByte((lo >>> 24) & 255); feedByte((lo >>> 16) & 255);
+      feedByte((lo >>> 8) & 255); feedByte(lo & 255);
+      let out = "";
+      for (let i = 0; i < 8; i++) out += (H[i] >>> 0).toString(16).padStart(8, "0");
+      H = new Uint32Array(SHA256_INIT);
+      bufLen = 0; total = 0;
+      return out;
+    }
+    return { update, digestHex };
+  }
+
+  // One pass over the file in 1 MiB slices: whole-file sha256 (for the
+  // dedupe claim) plus one sha256 per upload chunk (for matching chunks
+  // the server already holds). Memory never exceeds a single slice.
+  async function hashFileStreaming(file, onProgress, isPaused) {
+    const whole = makeSha256(), chunkH = makeSha256();
+    const chunkHashes = [];
+    const SLICE = 1024 * 1024;
+    let pos = 0, nextChunkEnd = Math.min(CHUNK, file.size);
+    while (pos < file.size) {
+      if (isPaused) { while (isPaused()) await sleep(100); }
+      const end = Math.min(pos + SLICE, file.size);
+      const data = new Uint8Array(await file.slice(pos, end).arrayBuffer());
+      whole.update(data);
+      chunkH.update(data);
+      pos = end;
+      if (pos >= nextChunkEnd) {
+        chunkHashes.push(chunkH.digestHex());
+        nextChunkEnd = Math.min(pos + CHUNK, file.size);
+      }
+      if (onProgress) onProgress(file.size ? pos / file.size : 1);
+      await sleep(0);  // macrotask yield: keeps iOS Safari painting/input alive
+    }
+    if (!chunkHashes.length) chunkHashes.push(chunkH.digestHex());
+    return { sha256: whole.digestHex(), chunkHashes };
+  }
+
+  // Deterministic upload id from the content hash (128 bits, UUID-shaped):
+  // retrying the same file lands in the same server chunk dir, so chunks
+  // from an interrupted attempt are still there to be matched and skipped.
+  function uuidFromSha256(sha) {
+    const h = String(sha || "").slice(0, 32);
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+  }
+  function randomUuid() {
+    const rand = (n) => {
+      const a = new Uint8Array(n);
+      if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a);
+      else for (let i = 0; i < n; i++) a[i] = Math.floor(Math.random() * 256);
+      return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
+    };
+    return uuidFromSha256(rand(32));
   }
 
   // ---- 分段上傳（含線程表 + 分段條 + 測速 + 暫停）----
@@ -378,11 +496,11 @@
 
     // Hash-first dedupe: if the server already stores this exact content,
     // prove possession of one random slice and reuse the link it returns.
-    async function tryClaim() {
+    // `sha256` comes from the streaming pass (hashFileStreaming), already done.
+    async function tryClaim(sha256) {
       try {
         if (note) note.textContent = S.checkHash;
-        const sha256 = await sha256HexOfFile(file);
-        if (!sha256) return null;  // WebCrypto unavailable: normal upload
+        if (!sha256) return null;  // hashing failed: normal upload
         const m = mergeUrl || "";
         const checkUrl = m.includes("/api/share/merge_chunks") ? "/api/share/check_hash"
           : m.includes("/api/public/merge_chunks") ? "/api/public/check_hash" : "/api/check_hash";
@@ -405,13 +523,16 @@
     }
 
     const total = Math.max(1, Math.ceil(file.size / CHUNK));
-    const uploadId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
+    const chunkSizeAt = (i) => Math.max(0, Math.min(CHUNK, file.size - i * CHUNK));
+    // Replaced by a content-derived id once hashing finishes (see below);
+    // a random one is only the fallback when the file cannot be read to hash.
+    let uploadId = randomUuid();
     const startedAt = performance.now();
     // 不用另外探針：先照 16 線程送，用前幾個 chunk 量到的真實速度決定要不要加線程。
     const state = {
       next: 0, done: 0, sentBytes: 0, failed: null,
       paused: false, cancelled: false, maxThreads: Math.min(THREADS, total),
-      hashPending: true,  // dedupe hash-check in flight; workers cap at SPEC_CHUNKS meanwhile
+      have: new Set(),  // chunk indexes the server already holds (hash-matched)
     };
     // 用前幾個 chunk 量到的真實速度決定並行數。量測視窗從「第一個位元組真的
     // 送出」開始算，所以不會把 16 條連線的 TLS 握手算成慢速。
@@ -462,6 +583,18 @@
       if (bar) bar.value = frac;
     };
     render();
+    // 一個分段完成（真傳的或伺服器比對命中跳過的）共用：計數 + 分段條。
+    // 跳過的分段不算進測速樣本（adapt.chunks），否則剛傳第一個位元組就誤判鎖線程。
+    const noteChunkDone = (i, countAdapt) => {
+      state.done++;
+      if (countAdapt !== false) adapt.chunks++;
+      const cell = cellOf(i);
+      cellGot[cell]++;
+      if (cellGot[cell] >= cellNeed[cell] && cellEls[cell]) {
+        cellEls[cell].classList.remove("active");
+        cellEls[cell].classList.add("done");
+      }
+    };
 
     // 測速：每 0.25 秒結算，用真正經過的時間（不是假定的間隔）＋平滑
     let lastAt = startedAt, lastSent = 0, ema = 0;
@@ -523,14 +656,11 @@
       while (true) {
         if (state.failed || state.cancelled) return;
         while (state.paused && !state.failed && !state.cancelled) await sleep(200);
-        // While the dedupe hash-check is pending, only the first few chunks
-        // go out speculatively (in parallel with hashing); the rest wait so
-        // a dedupe hit wastes little bandwidth.
-        while (state.hashPending && state.next >= 16 && !state.failed && !state.cancelled) await sleep(100);
         if (state.failed || state.cancelled) return;
         if (t >= state.maxThreads) { setRow(t, S.idle, "idle"); return; }
         if (state.next >= total) { setRow(t, S.idle, "idle"); return; }
         const i = state.next++;
+        if (state.have.has(i)) continue;  // already on the server (hash-matched)
         setRow(t, `${S.live}${i + 1}`, "live");
         const cell = cellOf(i);
         if (cellEls[cell]) cellEls[cell].classList.add("active");
@@ -563,13 +693,7 @@
           setRow(t, S.failed, "err");
           return;
         }
-        state.done++;
-        adapt.chunks++;
-        cellGot[cell]++;
-        if (cellGot[cell] >= cellNeed[cell] && cellEls[cell]) {
-          cellEls[cell].classList.remove("active");
-          cellEls[cell].classList.add("done");
-        }
+        noteChunkDone(i);
         setRow(t, `${S.chunkDone}${i + 1}`, "ok");
         render();
       }
@@ -585,19 +709,60 @@
         worker(t).then(() => { if (--running === 0) settle(); });
       }
     }
-    // Hash in the background while the first chunks upload speculatively:
-    // a dedupe hit cancels the rest, a miss wastes no time (upload began).
-    const claimPromise = tryClaim();
-    addWorkers(Math.min(THREADS, total));
-    const claim = await claimPromise;
-    state.hashPending = false;
+    // Phase 1: streaming hash (bounded memory — this is the iPhone crash
+    // fix). It must finish before uploading starts, because its results
+    // decide the deterministic upload_id, the whole-file claim, and which
+    // already-uploaded chunks can be skipped.
+    let hashResult = null;
+    if (note) note.textContent = fill(S.hashing, { pct: 0 });
+    try {
+      hashResult = await hashFileStreaming(file,
+        (frac) => { if (note) note.textContent = fill(S.hashing, { pct: Math.floor(frac * 100) }); },
+        () => state.paused);
+    } catch (e) { hashResult = null; }
+    let claim = null;
+    if (hashResult) {
+      uploadId = uuidFromSha256(hashResult.sha256);
+      claim = await tryClaim(hashResult.sha256);
+    }
     if (claim) {
       state.cancelled = true;
       state.sentBytes = file.size;
       state.done = total;
       render();
+    } else {
+      // Phase 2: match chunks left on the server by an earlier (possibly
+      // crashed/interrupted) attempt of this same file. The server only
+      // reports indexes whose stored part hash+size matches ours, so a
+      // partial/corrupt part is re-uploaded, never trusted blindly.
+      if (hashResult) {
+        try {
+          if (note) note.textContent = S.checkChunks;
+          const m = mergeUrl || "";
+          const chunksUrl = m.includes("/api/share/merge_chunks") ? "/api/share/check_chunks"
+            : m.includes("/api/public/merge_chunks") ? "/api/public/check_chunks" : "/api/check_chunks";
+          const cbody = {
+            upload_id: uploadId,
+            chunks: hashResult.chunkHashes.map((h, i) => ({ index: i, sha256: h, size: chunkSizeAt(i) })),
+          };
+          const tok2 = fieldValue(form, "token");
+          if (tok2) cbody.token = tok2;
+          const cres = await postJSON(chunksUrl, cbody);
+          (cres.have || []).forEach((i) => {
+            if (i >= 0 && i < total && !state.have.has(i)) {
+              state.have.add(i);
+              state.sentBytes += chunkSizeAt(i);
+              noteChunkDone(i, false);
+            }
+          });
+          if (state.have.size && note) note.textContent = fill(S.chunksSkipped, { n: state.have.size });
+          render();
+        } catch (e) { /* probe failed: upload everything, as before */ }
+      }
+      // Phase 3: upload only the missing chunks.
+      addWorkers(Math.min(THREADS, total));
+      await allDone;
     }
-    await allDone;
     clearInterval(speedTimer);
     if (state.failed && !claim) {
       window.toast(S.fail + state.failed.message);
@@ -621,13 +786,37 @@
       }
       const token = fieldValue(form, "token");
       if (token) body.token = token;
-      const res = await fetch(mergeUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || ("HTTP " + res.status));
+      // Let the server verify every stored part against our chunk hashes
+      // at merge time; a mismatched part is rejected (and dropped there),
+      // never silently assembled into a wrong file.
+      if (!claim && hashResult) body.chunk_hashes = hashResult.chunkHashes;
+      const doMerge = async () => {
+        const res = await fetch(mergeUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || ("HTTP " + res.status));
+        return data;
+      };
+      let data;
+      try {
+        data = await doMerge();
+      } catch (firstErr) {
+        // Server dropped a part whose hash did not match: re-upload just
+        // that chunk and merge once more.
+        const mm = !claim && hashResult ? String(firstErr.message || "").match(/Chunk (\d+) hash mismatch/) : null;
+        if (!mm) throw firstErr;
+        const bad = parseInt(mm[1], 10);
+        const fd = new FormData();
+        fd.append("file_chunk", file.slice(bad * CHUNK, (bad + 1) * CHUNK), "chunk");
+        fd.append("upload_id", uploadId);
+        fd.append("index", String(bad));
+        fd.append("filename", file.name);
+        await xhrPost(form.action, fd);
+        data = await doMerge();
+      }
       if (btn) btn.loading = false;
       const secs = elapsed < 10 ? elapsed.toFixed(1) : Math.round(elapsed);
       const stats = fill(S.stats, {

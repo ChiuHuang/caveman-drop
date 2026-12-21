@@ -683,6 +683,77 @@ assert _pm.status_code == 200 and _pm.json()["file_id"] == _csha and _pm.json()[
 assert _pm.json()["short_url"].startswith("https://userc")
 print("hash-claim dedupe OK")
 
+# --- chunk matching (resume): check_chunks reports only hash+size matches ---
+_st._upload_log.clear()  # per-IP upload budget is shared by the whole script; reset it here
+_resume_bytes = b"resume-me" * 5000 + b"tail"
+_rsha = [_hl.sha256(_resume_bytes[i:i + 1000]).hexdigest() for i in range(0, len(_resume_bytes), 1000)]
+_ruid = str(uuid.uuid4())
+for _ri in (0, 1):
+    _resp = c.post("/api/public/chunk", headers=J,
+                   files={"file_chunk": ("c", _resume_bytes[_ri * 1000:(_ri + 1) * 1000])},
+                   data={"upload_id": _ruid, "index": str(_ri), "filename": "resume.bin"})
+    assert _resp.status_code == 200, _resp.text
+_chk = c.post("/api/public/check_chunks", headers=J, json={
+    "upload_id": _ruid,
+    "chunks": [{"index": i, "sha256": h, "size": min(1000, len(_resume_bytes) - i * 1000)}
+               for i, h in enumerate(_rsha)]})
+assert _chk.status_code == 200 and _chk.json()["have"] == [0, 1], _chk.text
+# a wrong hash or wrong size must not count as present
+_badchk = c.post("/api/public/check_chunks", headers=J, json={
+    "upload_id": _ruid,
+    "chunks": [{"index": 0, "sha256": _hl.sha256(b"nope").hexdigest(), "size": 1000},
+               {"index": 1, "sha256": _rsha[1], "size": 999}]})
+assert _badchk.json()["have"] == [], _badchk.text
+assert c.post("/api/public/check_chunks", headers=J, json={
+    "upload_id": "not-a-uuid", "chunks": []}).status_code == 400
+# upload only the missing tail, then merge with per-chunk pins
+for _ri in range(2, len(_rsha)):
+    c.post("/api/public/chunk", headers=J,
+           files={"file_chunk": ("c", _resume_bytes[_ri * 1000:(_ri + 1) * 1000])},
+           data={"upload_id": _ruid, "index": str(_ri), "filename": "resume.bin"})
+_rm = c.post("/api/public/merge_chunks", headers=J, json={
+    "upload_id": _ruid, "filename": "resume.bin", "total_chunks": len(_rsha),
+    "chunk_hashes": _rsha})
+assert _rm.status_code == 200 and _rm.json()["file_id"] == _hl.sha256(_resume_bytes).hexdigest(), _rm.text
+assert c.get(f"/dl/s/{_rm.json()['file_id']}", headers=J).content == _resume_bytes
+# merge-time pin: a wrong part is rejected with 409 and dropped, retry works
+_muid = str(uuid.uuid4())
+_wrong = b"WRONG" * 200
+_want = b"right" * 200
+c.post("/api/public/chunk", headers=J, files={"file_chunk": ("c", _wrong)},
+       data={"upload_id": _muid, "index": "0", "filename": "pin.bin"})
+_mm = c.post("/api/public/merge_chunks", headers=J, json={
+    "upload_id": _muid, "filename": "pin.bin", "total_chunks": 1,
+    "chunk_hashes": [_hl.sha256(_want).hexdigest()]})
+assert _mm.status_code == 409 and "Chunk 0 hash mismatch" in _mm.json()["detail"], _mm.text
+assert not os.path.exists(f"airdrop_tmp/pub_{_muid}/part_0"), "mismatched part must be dropped"
+c.post("/api/public/chunk", headers=J, files={"file_chunk": ("c", _want)},
+       data={"upload_id": _muid, "index": "0", "filename": "pin.bin"})
+assert c.post("/api/public/merge_chunks", headers=J, json={
+    "upload_id": _muid, "filename": "pin.bin", "total_chunks": 1,
+    "chunk_hashes": [_hl.sha256(_want).hexdigest()]}).json()["success"]
+# malformed pins are a 400, not a silent pass
+assert c.post("/api/public/merge_chunks", headers=J, json={
+    "upload_id": _muid, "filename": "pin.bin", "total_chunks": 1,
+    "chunk_hashes": ["not-a-hash"]}).status_code == 400
+# private probe needs auth; authed works (c is logged in by now)
+_puuid = str(uuid.uuid4())
+c.post("/api/upload_chunk", headers=J, files={"file_chunk": ("c", b"privpart")},
+       data={"upload_id": _puuid, "index": "0", "filename": "pp.bin"})
+_pchk2 = c.post("/api/check_chunks", headers=J, json={"upload_id": _puuid, "chunks": [
+    {"index": 0, "sha256": _hl.sha256(b"privpart").hexdigest(), "size": 8}]})
+assert _pchk2.json()["have"] == [0], _pchk2.text
+assert anon2.post("/api/check_chunks", headers=J, json={"upload_id": _puuid, "chunks": [
+    {"index": 0, "sha256": _hl.sha256(b"privpart").hexdigest(), "size": 8}]}).status_code == 401
+print("chunk matching / resume + merge pins OK")
+
+# --- browser JS: streaming hash (no whole-file arrayBuffer), deterministic id ---
+_js = open("app/static/app.js", encoding="utf-8").read()
+assert "await file.arrayBuffer()" not in _js, "whole-file load crashes iOS Safari"
+assert "hashFileStreaming" in _js and "uuidFromSha256" in _js
+assert "check_chunks" in _js and "chunk_hashes" in _js and "state.have.has" in _js
+print("streaming-hash browser code OK")
+
 # --- shared blob: deleting one entry/link must not break the others ---
 _sb = b"shared everywhere content " * 500
 _sfid = _hl.sha256(_sb).hexdigest()
