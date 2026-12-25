@@ -622,6 +622,7 @@ async def _serve_short_code(request: Request, code: str, preview: bool = False):
             content_type=ctype,
             cache=True,
             throttle_ip=tip,
+            count_dir=dirname, count_id=file_id,
         )
     pfid = resolve_private_link(request.headers.get("host", ""), stem)
     if pfid:
@@ -636,6 +637,7 @@ async def _serve_short_code(request: Request, code: str, preview: bool = False):
                     inline=preview,
                     content_type=meta.get("content_type") if preview else None,
                     cache=False,
+                    count_dir=settings.upload_dir, count_id=pfid,
                 )
                 resp.headers["Cache-Control"] = "private, no-store"
                 resp.headers["X-Robots-Tag"] = "noindex"
@@ -726,7 +728,7 @@ async def public_single_download(request: Request, file_id: str, preview: bool =
     ctype = meta.get("content_type") if preview else None
     exempt = download_gate(request, settings.single_dir, file_id, meta)
     tip = download_throttle(request, exempt)
-    return stream_download(request, path, meta.get("filename", file_id), inline=preview, content_type=ctype, throttle_ip=tip)
+    return stream_download(request, path, meta.get("filename", file_id), inline=preview, content_type=ctype, throttle_ip=tip, count_dir=settings.single_dir, count_id=file_id)
 
 
 @router.post("/api/public/probe")
@@ -856,7 +858,7 @@ async def public_download(request: Request, folder_id: str, file_id: str, previe
     ctype = meta.get("content_type") if preview else None
     exempt = download_gate(request, fdir, file_id, meta, folder_id=folder_id)
     tip = download_throttle(request, exempt)
-    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype, throttle_ip=tip)
+    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype, throttle_ip=tip, count_dir=fdir, count_id=file_id)
 
 
 class UrlUploadPayload(BaseModel):

@@ -304,29 +304,37 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
     top = []
     folders: dict[str, dict[str, Any]] = {}
     total_downloads = 0
+    total_bandwidth = 0
+    total_streams = 0
     at_limit = 0
     never = 0
     for f in files:
         dl = int(f.get("downloads") or 0)
+        bw = int(f.get("bandwidth") or 0)
+        st = int(f.get("streams") or 0)
         ex = _exempt(f)
         total_downloads += dl
+        total_bandwidth += bw
+        total_streams += st
         if settings.download_max_count > 0 and not ex and dl >= settings.download_max_count:
             at_limit += 1
         if dl == 0:
             never += 1
         top.append({
             "id": f["id"], "name": f.get("name", f["id"]),
-            "downloads": dl, "size": f.get("size", 0),
+            "downloads": dl, "bandwidth": bw, "streams": st, "size": f.get("size", 0),
             "folder_id": f.get("folder_id", ""), "folder_name": f.get("folder_name", ""),
             "ctime": f.get("ctime", 0), "exempt": ex,
         })
         key = f.get("folder_id", "") or "(single)"
         agg = folders.setdefault(key, {
             "folder_id": f.get("folder_id", ""), "name": f.get("folder_name", "") or key,
-            "files": 0, "downloads": 0, "bytes": 0,
+            "files": 0, "downloads": 0, "bandwidth": 0, "streams": 0, "bytes": 0,
         })
         agg["files"] += 1
         agg["downloads"] += dl
+        agg["bandwidth"] += bw
+        agg["streams"] += st
         agg["bytes"] += int(f.get("size") or 0)
     top.sort(key=lambda x: x["downloads"], reverse=True)
     folder_rows = sorted(folders.values(), key=lambda x: x["downloads"], reverse=True)
@@ -350,6 +358,8 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
             "public_files": len(files),
             "public_bytes": sum(int(f.get("size") or 0) for f in files),
             "total_downloads": total_downloads,
+            "total_bandwidth_bytes": total_bandwidth,
+            "total_streams": total_streams,
             "files_at_limit": at_limit,
             "files_never_downloaded": never,
             "private_files": len(private_files()),
@@ -357,6 +367,25 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
         "top_files": top[:max(1, limit_top)],
         "folders": folder_rows,
     }
+
+
+def record_served(dirname: str | None, file_id: str | None, nbytes: int, stream: bool = False) -> None:
+    """Persist actual bytes served for one file (meta bandwidth), and
+    count preview/stream serves separately (meta streams). Called when
+    a response finishes or aborts, with the bytes that really left --
+    partial range/abort deliveries count only what was sent. Applies
+    to every file, exempt ones included: this is accounting, not
+    enforcement."""
+    if not dirname or not file_id:
+        return
+    with _download_lock:
+        meta = entry_meta(dirname, file_id)
+        if meta is None:
+            return
+        meta["bandwidth"] = int(meta.get("bandwidth") or 0) + int(nbytes or 0)
+        if stream:
+            meta["streams"] = int(meta.get("streams") or 0) + 1
+        save_entry(dirname, file_id, meta)
 
 
 def download_throttle(request: Request, exempt: bool) -> str | None:
@@ -1206,6 +1235,8 @@ def _entry_view(file_id: str, meta: dict[str, Any]) -> dict[str, Any]:
         "ctime": meta.get("ctime", 0),
         "content_type": meta.get("content_type") or "application/octet-stream",
         "downloads": int(meta.get("downloads") or 0),
+        "bandwidth": int(meta.get("bandwidth") or 0),
+        "streams": int(meta.get("streams") or 0),
         "auth_upload": bool(meta.get("auth_upload")),
     }
 
@@ -1457,6 +1488,8 @@ def stream_download(
     content_type: str | None = None,
     cache: bool = False,
     throttle_ip: str | None = None,
+    count_dir: str | None = None,
+    count_id: str | None = None,
 ) -> FileResponse:
     """Range-aware download. `inline=True` renders in-browser (preview).
 
@@ -1467,7 +1500,7 @@ def stream_download(
     response immutable (content-addressed URLs), so a CDN in front of
     the server can hold it for a year.
 
-    Throttled (throttle_ip set), the file is streamed by a small
+    Throttled (throttle_ip set) or counted (count_dir set), the file is streamed by a small
     range-aware generator: before each chunk it asks download_mbps_for
     for the IP's CURRENT tier (full speed up to the soft cap in the
     window, then stepping down per extra GB) and global_download_mbps
@@ -1479,6 +1512,11 @@ def stream_download(
     enter this path at all.
     Multi-range requests receive the whole file (see _single_range);
     conditional headers are not honored on this path.
+
+    With count_dir/count_id, every serve on either path records its
+    actual bytes into the entry's bandwidth counter (record_served),
+    and inline serves also bump streams -- accounting for downloads,
+    previews/streams and private views alike, exempt files included.
     """
     fname = str(fname or "file")
     try:
@@ -1488,7 +1526,7 @@ def stream_download(
     headers = {}
     if cache:
         headers["Cache-Control"] = "public, max-age=31536000, immutable"
-    if throttle_ip:
+    if throttle_ip or (count_dir and (request.method or "").upper() != "HEAD"):
         from email.utils import formatdate
         from urllib.parse import quote as _quote
 
@@ -1509,26 +1547,32 @@ def stream_download(
             if (request.method or "").upper() == "HEAD":
                 return
             remaining = end - start
+            served = 0
 
             def _read(f, n):
                 return f.read(n)
 
-            with open(path, "rb") as fh:
-                fh.seek(start)
-                while remaining > 0:
-                    chunk = await asyncio.to_thread(_read, fh, min(512 * 1024, remaining))
-                    if not chunk:
-                        break
-                    per_ip_mbps = download_mbps_for(throttle_ip, size)
-                    glob_mbps = global_download_mbps()
-                    if glob_mbps and (not per_ip_mbps or glob_mbps <= per_ip_mbps):
-                        await bw_pace("dlglobal", len(chunk), glob_mbps)
-                    elif per_ip_mbps:
-                        await bw_pace(f"dl:{throttle_ip}", len(chunk), per_ip_mbps)
-                    dl_record(throttle_ip, len(chunk))
-                    gdl_record(len(chunk))
-                    remaining -= len(chunk)
-                    yield chunk
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(start)
+                    while remaining > 0:
+                        chunk = await asyncio.to_thread(_read, fh, min(512 * 1024, remaining))
+                        if not chunk:
+                            break
+                        if throttle_ip:
+                            per_ip_mbps = download_mbps_for(throttle_ip, size)
+                            glob_mbps = global_download_mbps()
+                            if glob_mbps and (not per_ip_mbps or glob_mbps <= per_ip_mbps):
+                                await bw_pace("dlglobal", len(chunk), glob_mbps)
+                            elif per_ip_mbps:
+                                await bw_pace(f"dl:{throttle_ip}", len(chunk), per_ip_mbps)
+                            dl_record(throttle_ip, len(chunk))
+                            gdl_record(len(chunk))
+                        remaining -= len(chunk)
+                        served += len(chunk)
+                        yield chunk
+            finally:
+                record_served(count_dir, count_id, served, stream=inline)
 
         return StreamingResponse(
             _paced(),
@@ -1536,6 +1580,11 @@ def stream_download(
             media_type=_media_type(fname, path, content_type, inline),
             headers=headers,
         )
+    # Uncounted/unthrottled: Starlette's FileResponse (multi-range,
+    # conditional requests, sendfile). Counted-but-exempt serves take
+    # the generator path above instead: FileResponse in current
+    # Starlette streams from __call__ (no body_iterator to wrap) and
+    # may use pathsend, both of which would hide bytes from counting.
     return _FastFileResponse(
         path,
         media_type=_media_type(fname, path, content_type, inline),

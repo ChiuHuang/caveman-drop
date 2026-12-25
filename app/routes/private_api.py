@@ -456,7 +456,7 @@ async def share_download(request: Request, token: str, file_id: str, preview: bo
         raise HTTPException(404)
     path = payload_path(file_id, settings.upload_dir, meta.get("ext", ""))
     ctype = meta.get("content_type") or _mime.guess_type(meta["filename"])[0] if preview else None
-    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype)
+    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype, count_dir=settings.upload_dir, count_id=file_id)
 
 
 @router.get("/s/{token}")
@@ -880,19 +880,23 @@ async def download(request: Request, file_id: str, preview: bool = False):
         raise HTTPException(404)
     path = payload_path(file_id, settings.upload_dir, meta.get("ext", ""))
     ctype = meta.get("content_type") or mimetypes.guess_type(meta.get("filename", ""))[0] if preview else None
-    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype)
+    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype, count_dir=settings.upload_dir, count_id=file_id)
 
 
 @router.get("/view/{file_id}")
 @router.head("/view/{file_id}")
-async def view_file(file_id: str):
+async def view_file(request: Request, file_id: str):
     meta = entry_meta(settings.upload_dir, file_id)
     if meta is None:
         raise HTTPException(404)
     path = payload_path(file_id, settings.upload_dir, meta.get("ext", ""))
     if not os.path.exists(path):
         raise HTTPException(404)
-    return FileResponse(path, filename=meta["filename"])
+    return stream_download(
+        request, path, meta["filename"], inline=True,
+        content_type=meta.get("content_type"),
+        count_dir=settings.upload_dir, count_id=file_id,
+    )
 
 
 @router.get("/zip/{folder_id}")

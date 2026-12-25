@@ -231,7 +231,10 @@ def _stats_html(request: Request) -> str:
             '<mdui-icon slot="icon" name="description"></mdui-icon>'
             f'<div><div class="fname">{html.escape(f["name"])}</div>'
             f'<div class="fmeta">{html.escape(fmt_size(f["size"]))} · '
-            f'{html.escape(t(lang, "dl_count", n=f["downloads"]))}{pct} · {folder}</div></div>'
+            f'{html.escape(t(lang, "dl_count", n=f["downloads"]))}{pct} · '
+            f'{html.escape(fmt_size(f.get("bandwidth", 0)))}'
+            + (f' · {html.escape(t(lang, "stats_streams"))}: {f["streams"]}' if f.get("streams") else "")
+            + f' · {folder}</div></div>'
             f'<span slot="end-icon">{html.escape(_badge(f))}</span>'
             "</mdui-list-item>"
         )
@@ -244,7 +247,7 @@ def _stats_html(request: Request) -> str:
         "<mdui-list-item>"
         '<mdui-icon slot="icon" name="folder"></mdui-icon>'
         f'<div><div class="fname">{html.escape(g["name"])}</div>'
-        f'<div class="fmeta">{g["files"]} · {html.escape(t(lang, "dl_count", n=g["downloads"]))} · {html.escape(fmt_size(g["bytes"]))}</div></div>'
+        f'<div class="fmeta">{g["files"]} · {html.escape(t(lang, "dl_count", n=g["downloads"]))} · {html.escape(fmt_size(g.get("bandwidth", 0)))} · {html.escape(fmt_size(g["bytes"]))}</div></div>'
         "</mdui-list-item>"
         for g in data["folders"]
     )
@@ -269,7 +272,7 @@ def _stats_html(request: Request) -> str:
           <mdui-card variant="outlined" class="card-pad">
             <h2>{html.escape(t(lang, "stats_totals"))}</h2>
             <p>{html.escape(t(lang, "stats_public_files"))}: {tot["public_files"]} · {html.escape(fmt_size(tot["public_bytes"]))}</p>
-            <p>{html.escape(t(lang, "stats_total_downloads"))}: {tot["total_downloads"]}</p>
+            <p>{html.escape(t(lang, "stats_total_downloads"))}: {tot["total_downloads"]} · {html.escape(t(lang, "stats_bandwidth"))}: {html.escape(fmt_size(tot["total_bandwidth_bytes"]))} · {html.escape(t(lang, "stats_streams"))}: {tot["total_streams"]}</p>
             <p>{html.escape(t(lang, "stats_at_limit"))}: {tot["files_at_limit"]} · {html.escape(t(lang, "stats_never"))}: {tot["files_never_downloaded"]} · {html.escape(t(lang, "stats_private_files"))}: {tot["private_files"]}</p>
           </mdui-card>
           <mdui-card variant="outlined" class="card-pad">
