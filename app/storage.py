@@ -63,8 +63,9 @@ def _bw_window() -> float:
     return float(settings.bw_window_seconds)
 
 
-def _prune(dq: deque, now: float) -> None:
-    window = _bw_window()
+def _prune(dq: deque, now: float, window: float | None = None) -> None:
+    if window is None:
+        window = _bw_window()
     while dq and now - dq[0][0] > window:
         dq.popleft()
 
@@ -128,22 +129,30 @@ def dl_record(ip: str, nbytes: int) -> None:
     now = time.time()
     dq = _dl_bw_bytes[ip]
     dq.append((now, nbytes))
-    _prune(dq, now)
+    _prune(dq, now, float(settings.download_window_seconds))
 
 
 def dl_total(ip: str) -> int:
     now = time.time()
     dq = _dl_bw_bytes[ip]
-    _prune(dq, now)
+    _prune(dq, now, float(settings.download_window_seconds))
     return sum(b for _, b in dq)
 
 
-def download_mbps_for(ip: str) -> int | None:
-    """Current dynamic download tier for an IP (None = full speed)."""
+def download_mbps_for(ip: str, file_size: int | None = None) -> int | None:
+    """Current dynamic download tier for an IP (None = full speed).
+
+    Small files (whole file within DOWNLOAD_SMALL_FILE_MAX_MB) start
+    from DOWNLOAD_SMALL_FILE_MBPS instead of the normal max, then follow
+    the same tier steps down to the same floor as window usage grows.
+    """
+    max_mbps = settings.download_throttle_max_mbps
+    if (file_size is not None and settings.download_small_file_mbps > 0
+            and file_size <= settings.download_small_file_max_mb * 1024**2):
+        max_mbps = settings.download_small_file_mbps
     return _tier_mbps(dl_total(ip), settings.download_ip_soft_bytes,
                       settings.download_tier_gb, settings.download_tier_mbps,
-                      settings.download_throttle_max_mbps,
-                      settings.download_throttle_min_mbps)
+                      max_mbps, settings.download_throttle_min_mbps)
 
 
 def bw_status(ip: str, folder_id: str | None = None) -> dict[str, Any]:
@@ -289,11 +298,13 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
         "policy": {
             "max_downloads_per_file": settings.download_max_count,
             "ip_soft_mb": settings.download_ip_soft_bytes // 1024**2,
-            "window_seconds": settings.bw_window_seconds,
+            "window_seconds": settings.download_window_seconds,
             "tier_gb": settings.download_tier_gb,
             "tier_mbps": settings.download_tier_mbps,
             "throttle_max_mbps": settings.download_throttle_max_mbps,
             "throttle_min_mbps": settings.download_throttle_min_mbps,
+            "small_file_max_mb": settings.download_small_file_max_mb,
+            "small_file_mbps": settings.download_small_file_mbps,
             "exempt_folders": sorted(exempt_folders),
         },
         "totals": {
@@ -1465,7 +1476,7 @@ def stream_download(
                     chunk = await asyncio.to_thread(_read, fh, min(512 * 1024, remaining))
                     if not chunk:
                         break
-                    mbps = download_mbps_for(throttle_ip)
+                    mbps = download_mbps_for(throttle_ip, size)
                     if mbps:
                         await bw_pace(f"dl:{throttle_ip}", len(chunk), mbps)
                     dl_record(throttle_ip, len(chunk))

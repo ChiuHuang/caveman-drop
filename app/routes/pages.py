@@ -263,7 +263,7 @@ def _stats_html(request: Request) -> str:
           <mdui-card variant="outlined" class="card-pad">
             <h2>{html.escape(t(lang, "stats_policy"))}</h2>
             <p>{html.escape(t(lang, "stats_max_count"))}: <strong>{max_count or '∞'}</strong></p>
-            <p>{html.escape(t(lang, "stats_speed"))}: <strong>{pol["throttle_max_mbps"] or '∞'} Mbps</strong> · {html.escape(t(lang, "stats_soft"))} {pol["ip_soft_mb"]} MB / {pol["window_seconds"] // 60} min · -{pol["tier_mbps"]} Mbps / {pol["tier_gb"]} GB · {html.escape(t(lang, "stats_floor"))} {pol["throttle_min_mbps"]} Mbps</p>
+            <p>{html.escape(t(lang, "stats_speed"))}: <strong>{pol["throttle_max_mbps"] or '∞'} Mbps</strong> · {html.escape(t(lang, "stats_soft"))} {pol["ip_soft_mb"]} MB / {pol["window_seconds"] // 60} min · -{pol["tier_mbps"]} Mbps / {pol["tier_gb"]} GB · {html.escape(t(lang, "stats_floor"))} {pol["throttle_min_mbps"]} Mbps · ≤{pol["small_file_max_mb"]}MB: {pol["small_file_mbps"]} Mbps</p>
             <p>{html.escape(t(lang, "stats_exempt_folders"))}: {exempt_list}</p>
           </mdui-card>
           <mdui-card variant="outlined" class="card-pad">

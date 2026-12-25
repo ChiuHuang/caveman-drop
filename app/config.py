@@ -131,7 +131,7 @@ class Settings:
     # a public file serves at most DOWNLOAD_MAX_COUNT downloads (0 =
     # unlimited), then answers 410. Per-IP download speed is DYNAMIC,
     # mirroring the upload tiers: full speed until DOWNLOAD_IP_SOFT_MB
-    # within BW_WINDOW_SECONDS, then DOWNLOAD_THROTTLE_MAX_MBPS dropping
+    # within DOWNLOAD_WINDOW_SECONDS, then DOWNLOAD_THROTTLE_MAX_MBPS dropping
     # DOWNLOAD_TIER_MBPS per DOWNLOAD_TIER_GB down to
     # DOWNLOAD_THROTTLE_MIN_MBPS -- a speed cap, never a rejection.
     # DOWNLOAD_THROTTLE_MAX_MBPS=0 disables throttling entirely.
@@ -140,6 +140,7 @@ class Settings:
     # listed in DOWNLOAD_EXEMPT_FOLDERS (e.g. the CDN folder CI uploads
     # through the anonymous chunk API).
     download_max_count: int = field(default_factory=lambda: _int("DOWNLOAD_MAX_COUNT", 100))
+    download_window_seconds: int = field(default_factory=lambda: _int("DOWNLOAD_WINDOW_SECONDS", 60))
     download_ip_soft_bytes: int = field(
         default_factory=lambda: _int("DOWNLOAD_IP_SOFT_MB", 1024) * 1024**2
     )
@@ -147,6 +148,13 @@ class Settings:
     download_tier_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_TIER_MBPS", 10))
     download_throttle_max_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_THROTTLE_MAX_MBPS", 50))
     download_throttle_min_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_THROTTLE_MIN_MBPS", 10))
+    # Small files (whole file <= DOWNLOAD_SMALL_FILE_MAX_MB) ride the same
+    # dynamic curve but from a higher start:
+    # DOWNLOAD_SMALL_FILE_MBPS drops by the same tier steps to the same
+    # floor, so repeated small downloads still slow down as the window
+    # fills -- they just start much faster than a large file would.
+    download_small_file_max_mb: int = field(default_factory=lambda: _int("DOWNLOAD_SMALL_FILE_MAX_MB", 16))
+    download_small_file_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_SMALL_FILE_MBPS", 300))
     download_exempt_folders: tuple[str, ...] = field(
         default_factory=lambda: tuple(
             f.strip()
