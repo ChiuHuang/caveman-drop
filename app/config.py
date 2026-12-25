@@ -127,6 +127,23 @@ class Settings:
     bw_tier_mbps: int = field(default_factory=lambda: _int("BW_TIER_MBPS", 10))
     throttle_max_mbps: int = field(default_factory=lambda: _int("THROTTLE_MAX_MBPS", 90))
     throttle_min_mbps: int = field(default_factory=lambda: _int("THROTTLE_MIN_MBPS", 40))
+    # Public-download policy (see storage.download_gate / stream_download):
+    # a public file serves at most DOWNLOAD_MAX_COUNT downloads (0 =
+    # unlimited), then answers 410. Downloads from one IP are paced to
+    # DOWNLOAD_IP_SPEED_MBPS in aggregate (0 = unlimited) -- a speed cap,
+    # never a rejection. Exempt: private (password-uploaded) files, files
+    # uploaded while signed in (meta auth_upload), signed-in requesters,
+    # and folders listed in DOWNLOAD_EXEMPT_FOLDERS (e.g. the CDN folder
+    # CI uploads through the anonymous chunk API).
+    download_max_count: int = field(default_factory=lambda: _int("DOWNLOAD_MAX_COUNT", 100))
+    download_ip_speed_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_IP_SPEED_MBPS", 50))
+    download_exempt_folders: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            f.strip()
+            for f in os.getenv("DOWNLOAD_EXEMPT_FOLDERS", "").split(",")
+            if f.strip()
+        )
+    )
 
     def throttle_bps(self, mbps: int) -> float:
         return mbps * 1_000_000 / 8

@@ -37,6 +37,8 @@ from ..storage import (
     check_rate_limit,
     chunk_dir,
     clean_name,
+    download_gate,
+    download_throttle,
     client_ip,
     create_public_folder,
     entry_meta,
@@ -264,6 +266,8 @@ async def public_upload(
 
     original_name = os.path.basename(file.filename or "unnamed") or "unnamed"
     meta = _file_meta(original_name, 0, description or "")
+    if request.session.get("auth"):
+        meta["auth_upload"] = True  # password-uploaded: exempt from download limits
     fid, written, deduped = await _receive_to_bin(
         file, ip, None, exempt=bool(request.session.get("auth"))
     )
@@ -311,6 +315,8 @@ async def _upload_to_folder(
 
         original_name = os.path.basename(file.filename or "unnamed") or "unnamed"
         meta = _file_meta(original_name, 0, description or "")
+        if request.session.get("auth"):
+            meta["auth_upload"] = True  # password-uploaded: exempt from download limits
         fid, written, deduped = await _receive_to_bin(
             file, ip, folder_id, exempt=bool(request.session.get("auth"))
         )
@@ -520,6 +526,8 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
         "content_type": content_type,
         "description": description,
     }
+    if request.session.get("auth"):
+        entry["auth_upload"] = True  # password-uploaded: exempt from download limits
 
     if payload.folder:
         folder_id = resolve_public_folder(
@@ -601,6 +609,11 @@ async def _serve_short_code(request: Request, code: str, preview: bool = False):
         dirname, meta = found
         path = payload_path(file_id, dirname, meta.get("ext", ""))
         ctype = meta.get("content_type") if preview else None
+        _pub_root = os.path.realpath(settings.public_dir)
+        _d = os.path.realpath(dirname)
+        _fid_folder = os.path.basename(_d) if _d.startswith(_pub_root + os.sep) else None
+        exempt = download_gate(request, dirname, file_id, meta, folder_id=_fid_folder)
+        tip, tmbps = download_throttle(request, exempt)
         return stream_download(
             request,
             path,
@@ -608,6 +621,8 @@ async def _serve_short_code(request: Request, code: str, preview: bool = False):
             inline=preview,
             content_type=ctype,
             cache=True,
+            throttle_ip=tip,
+            throttle_mbps=tmbps,
         )
     pfid = resolve_private_link(request.headers.get("host", ""), stem)
     if pfid:
@@ -710,7 +725,9 @@ async def public_single_download(request: Request, file_id: str, preview: bool =
         raise HTTPException(404)
     path = single_blob(file_id, meta.get("ext", ""))
     ctype = meta.get("content_type") if preview else None
-    return stream_download(request, path, meta.get("filename", file_id), inline=preview, content_type=ctype)
+    exempt = download_gate(request, settings.single_dir, file_id, meta)
+    tip, tmbps = download_throttle(request, exempt)
+    return stream_download(request, path, meta.get("filename", file_id), inline=preview, content_type=ctype, throttle_ip=tip, throttle_mbps=tmbps)
 
 
 @router.post("/api/public/probe")
@@ -838,7 +855,9 @@ async def public_download(request: Request, folder_id: str, file_id: str, previe
         raise HTTPException(404)
     path = payload_path(file_id, fdir, meta.get("ext", ""))
     ctype = meta.get("content_type") if preview else None
-    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype)
+    exempt = download_gate(request, fdir, file_id, meta, folder_id=folder_id)
+    tip, tmbps = download_throttle(request, exempt)
+    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype, throttle_ip=tip, throttle_mbps=tmbps)
 
 
 class UrlUploadPayload(BaseModel):
@@ -951,6 +970,8 @@ async def public_upload_from_url(request: Request, payload: UrlUploadPayload):
         "size": written,
         "description": clean_name(payload.description, 200),
     }
+    if request.session.get("auth"):
+        meta["auth_upload"] = True  # password-uploaded: exempt from download limits
     base = base_url(request)
     if payload.folder:
         folder_id = resolve_public_folder(

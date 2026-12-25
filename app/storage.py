@@ -152,6 +152,73 @@ async def bw_pace(ip: str, nbytes: int, mbps: int | None) -> None:
         await asyncio.sleep(delay)
 
 
+# ---- public-download policy: per-file count + per-IP speed ----
+
+_download_lock = threading.Lock()
+
+
+def _download_exempt(request: Request, dirname: str, meta: dict[str, Any], folder_id: str | None) -> bool:
+    """True when neither the count limit nor the speed cap applies.
+
+    Password-uploaded files are exempt: everything in the private upload
+    area, and public entries uploaded while signed in (meta auth_upload).
+    A signed-in requester downloading is the owner fetching their own
+    files, so that is exempt too. Folders listed in
+    DOWNLOAD_EXEMPT_FOLDERS (e.g. a CDN folder fed by CI through the
+    anonymous chunk API) are exempt as a whole.
+    """
+    try:
+        if os.path.realpath(dirname) == os.path.realpath(settings.upload_dir):
+            return True
+        if request.session.get("auth"):
+            return True
+    except Exception:
+        pass
+    if meta.get("auth_upload"):
+        return True
+    return bool(folder_id) and folder_id in settings.download_exempt_folders
+
+
+def download_gate(
+    request: Request,
+    dirname: str,
+    file_id: str,
+    meta: dict[str, Any],
+    folder_id: str | None = None,
+) -> bool:
+    """Count one public download; 410 once DOWNLOAD_MAX_COUNT is reached.
+
+    HEAD never counts. Returns True when the download is exempt (no
+    counting, no speed cap). The counter persists in the entry sidecar
+    (meta["downloads"]) and is re-read under a lock so concurrent
+    downloads of the same file do not lose increments.
+    """
+    if _download_exempt(request, dirname, meta, folder_id):
+        return True
+    if (request.method or "").upper() == "HEAD":
+        return False
+    with _download_lock:
+        fresh = entry_meta(dirname, file_id) or meta
+        count = int(fresh.get("downloads") or 0)
+        if settings.download_max_count > 0 and count >= settings.download_max_count:
+            raise HTTPException(
+                410,
+                f"Download limit reached for this file ({settings.download_max_count} downloads)",
+            )
+        fresh["downloads"] = count + 1
+        save_entry(dirname, file_id, fresh)
+    return False
+
+
+def download_throttle(request: Request, exempt: bool) -> tuple[str | None, int | None]:
+    """(ip, mbps) to pace this download at, or (None, None) when uncapped."""
+    if exempt or settings.download_ip_speed_mbps <= 0:
+        return None, None
+    if (request.method or "").upper() == "HEAD":
+        return None, None
+    return client_ip(request), settings.download_ip_speed_mbps
+
+
 def check_rate_limit(ip: str) -> None:
     now = time.time()
     log = _upload_log[ip]
@@ -1197,6 +1264,39 @@ class _FastFileResponse(FileResponse):
     chunk_size = 512 * 1024
 
 
+def _single_range(header: str | None, size: int) -> tuple[int, int, bool]:
+    """(start, end_exclusive, is_partial) for one Range header.
+
+    Multi-range requests are served whole (is_partial=False): paced
+    downloads pace a single stream, and a client asking for several
+    ranges at once simply gets the full file. Malformed or unsatisfiable
+    ranges raise 416 with the usual `Content-Range: bytes */<size>`.
+    """
+    if not header or "," in header:
+        return 0, size, False
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", (header or "").strip())
+    if not m or (not m.group(1) and not m.group(2)):
+        raise HTTPException(
+            416, "Invalid range", headers={"Content-Range": f"bytes */{size}"}
+        )
+    if not m.group(1):  # suffix: last N bytes
+        n = int(m.group(2))
+        if n <= 0:
+            raise HTTPException(
+                416, "Invalid range", headers={"Content-Range": f"bytes */{size}"}
+            )
+        start, end = max(size - n, 0), size
+    else:
+        start = int(m.group(1))
+        end = int(m.group(2)) + 1 if m.group(2) else size
+        end = min(end, size)
+    if start >= size or end <= start:
+        raise HTTPException(
+            416, "Range not satisfiable", headers={"Content-Range": f"bytes */{size}"}
+        )
+    return start, end, (start, end) != (0, size)
+
+
 def stream_download(
     request: Request,
     path: str,
@@ -1204,16 +1304,25 @@ def stream_download(
     inline: bool = False,
     content_type: str | None = None,
     cache: bool = False,
+    throttle_ip: str | None = None,
+    throttle_mbps: int | None = None,
 ) -> FileResponse:
     """Range-aware download. `inline=True` renders in-browser (preview).
 
-    Starlette's FileResponse does the heavy lifting: single, suffix and
-    multi-range requests, HEAD, ETag/Last-Modified and If-Range, all streamed
-    asynchronously in large chunks instead of blocking the event loop on sync
-    reads. `cache=True` marks the response immutable (content-addressed URLs),
-    so a CDN in front of the server can hold it for a year.
+    Unthrottled, Starlette's FileResponse does the heavy lifting: single,
+    suffix and multi-range requests, HEAD, ETag/Last-Modified and
+    If-Range, all streamed asynchronously in large chunks instead of
+    blocking the event loop on sync reads. `cache=True` marks the
+    response immutable (content-addressed URLs), so a CDN in front of
+    the server can hold it for a year.
+
+    Throttled (throttle_ip + throttle_mbps), the file is streamed by a
+    small range-aware generator that paces every chunk through the
+    shared per-IP bucket (bw_pace) -- the IP's aggregate send rate,
+    across all of its concurrent downloads, never exceeds the cap.
+    Multi-range requests receive the whole file (see _single_range);
+    conditional headers are not honored on this path.
     """
-    _ = request  # kept for the call sites; FileResponse reads Range itself
     fname = str(fname or "file")
     try:
         stat_result = os.stat(path)
@@ -1222,6 +1331,47 @@ def stream_download(
     headers = {}
     if cache:
         headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    if throttle_ip and throttle_mbps:
+        from email.utils import formatdate
+        from urllib.parse import quote as _quote
+
+        size = stat_result.st_size
+        start, end, partial = _single_range(request.headers.get("range"), size)
+        disp = "inline" if inline else "attachment"
+        if fname.isascii():
+            headers["Content-Disposition"] = f'{disp}; filename="{fname.replace(chr(34), "")}"'
+        else:
+            headers["Content-Disposition"] = f"{disp}; filename*=UTF-8''{_quote(fname)}"
+        headers["Accept-Ranges"] = "bytes"
+        headers["Content-Length"] = str(end - start)
+        headers["Last-Modified"] = formatdate(stat_result.st_mtime, usegmt=True)
+        if partial:
+            headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
+
+        async def _paced():
+            if (request.method or "").upper() == "HEAD":
+                return
+            remaining = end - start
+
+            def _read(f, n):
+                return f.read(n)
+
+            with open(path, "rb") as fh:
+                fh.seek(start)
+                while remaining > 0:
+                    chunk = await asyncio.to_thread(_read, fh, min(512 * 1024, remaining))
+                    if not chunk:
+                        break
+                    await bw_pace(throttle_ip, len(chunk), throttle_mbps)
+                    remaining -= len(chunk)
+                    yield chunk
+
+        return StreamingResponse(
+            _paced(),
+            status_code=206 if partial else 200,
+            media_type=_media_type(fname, path, content_type, inline),
+            headers=headers,
+        )
     return _FastFileResponse(
         path,
         media_type=_media_type(fname, path, content_type, inline),
