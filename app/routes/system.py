@@ -53,8 +53,14 @@ def _api_payload(request: Request) -> dict:
                 "(then 410; private/password-uploaded files exempt)"
             ),
             "download_speed_limit": (
-                f"{settings.download_ip_speed_mbps or 'unlimited'} Mbps per IP "
-                "across concurrent public downloads (speed cap only, no quota)"
+                f"dynamic per IP: full speed up to "
+                f"{settings.download_ip_soft_bytes // 1024**2} MB per "
+                f"{settings.bw_window_seconds // 60} min, then "
+                f"{settings.download_throttle_max_mbps or 'unlimited'} Mbps "
+                f"-{settings.download_tier_mbps} Mbps per "
+                f"{settings.download_tier_gb} GB down to "
+                f"{settings.download_throttle_min_mbps} Mbps "
+                "(speed cap only, no quota)"
             ),
         },
         "endpoints": {

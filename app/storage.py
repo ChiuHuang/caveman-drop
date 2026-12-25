@@ -102,13 +102,48 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _tier_mbps(total_bytes: int, soft_bytes: int, tier_gb: int, tier_mbps: int,
+               max_mbps: int, min_mbps: int) -> int | None:
+    """Full speed (None) up to the soft cap, then max_mbps dropping
+    tier_mbps per tier_gb of window traffic, floored at min_mbps."""
+    if max_mbps <= 0 or total_bytes <= soft_bytes:
+        return None
+    step = total_bytes // max(1, tier_gb * 1024**3)
+    return max(int(max_mbps - step * tier_mbps), min_mbps)
+
+
 def throttle_mbps_for(ip_bytes: int) -> int | None:
     """90 past the soft cap, -10 per extra GB, floor 40."""
-    if ip_bytes <= settings.bw_ip_soft_bytes:
-        return None
-    step = ip_bytes // (settings.bw_tier_gb * 1024**3)
-    mbps = settings.throttle_max_mbps - step * settings.bw_tier_mbps
-    return max(int(mbps), settings.throttle_min_mbps)
+    return _tier_mbps(ip_bytes, settings.bw_ip_soft_bytes, settings.bw_tier_gb,
+                      settings.bw_tier_mbps, settings.throttle_max_mbps,
+                      settings.throttle_min_mbps)
+
+
+# Download bytes per IP in the same sliding window (separate deque from
+# the upload one so the two policies tier independently).
+_dl_bw_bytes: dict[str, deque] = defaultdict(deque)
+
+
+def dl_record(ip: str, nbytes: int) -> None:
+    now = time.time()
+    dq = _dl_bw_bytes[ip]
+    dq.append((now, nbytes))
+    _prune(dq, now)
+
+
+def dl_total(ip: str) -> int:
+    now = time.time()
+    dq = _dl_bw_bytes[ip]
+    _prune(dq, now)
+    return sum(b for _, b in dq)
+
+
+def download_mbps_for(ip: str) -> int | None:
+    """Current dynamic download tier for an IP (None = full speed)."""
+    return _tier_mbps(dl_total(ip), settings.download_ip_soft_bytes,
+                      settings.download_tier_gb, settings.download_tier_mbps,
+                      settings.download_throttle_max_mbps,
+                      settings.download_throttle_min_mbps)
 
 
 def bw_status(ip: str, folder_id: str | None = None) -> dict[str, Any]:
@@ -253,7 +288,12 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
     return {
         "policy": {
             "max_downloads_per_file": settings.download_max_count,
-            "ip_speed_mbps": settings.download_ip_speed_mbps,
+            "ip_soft_mb": settings.download_ip_soft_bytes // 1024**2,
+            "window_seconds": settings.bw_window_seconds,
+            "tier_gb": settings.download_tier_gb,
+            "tier_mbps": settings.download_tier_mbps,
+            "throttle_max_mbps": settings.download_throttle_max_mbps,
+            "throttle_min_mbps": settings.download_throttle_min_mbps,
             "exempt_folders": sorted(exempt_folders),
         },
         "totals": {
@@ -269,13 +309,14 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
     }
 
 
-def download_throttle(request: Request, exempt: bool) -> tuple[str | None, int | None]:
-    """(ip, mbps) to pace this download at, or (None, None) when uncapped."""
-    if exempt or settings.download_ip_speed_mbps <= 0:
-        return None, None
+def download_throttle(request: Request, exempt: bool) -> str | None:
+    """IP to pace this download for (dynamically tiered), or None when
+    uncapped: exempt files/requesters, HEAD, or throttling disabled."""
+    if exempt or settings.download_throttle_max_mbps <= 0:
+        return None
     if (request.method or "").upper() == "HEAD":
-        return None, None
-    return client_ip(request), settings.download_ip_speed_mbps
+        return None
+    return client_ip(request)
 
 
 def check_rate_limit(ip: str) -> None:
@@ -1366,7 +1407,6 @@ def stream_download(
     content_type: str | None = None,
     cache: bool = False,
     throttle_ip: str | None = None,
-    throttle_mbps: int | None = None,
 ) -> FileResponse:
     """Range-aware download. `inline=True` renders in-browser (preview).
 
@@ -1377,10 +1417,12 @@ def stream_download(
     response immutable (content-addressed URLs), so a CDN in front of
     the server can hold it for a year.
 
-    Throttled (throttle_ip + throttle_mbps), the file is streamed by a
-    small range-aware generator that paces every chunk through the
-    shared per-IP bucket (bw_pace) -- the IP's aggregate send rate,
-    across all of its concurrent downloads, never exceeds the cap.
+    Throttled (throttle_ip set), the file is streamed by a small
+    range-aware generator: before each chunk it asks download_mbps_for
+    for the IP's CURRENT tier (full speed up to the soft cap in the
+    window, then stepping down per extra GB), paces through the shared
+    per-IP bucket (bw_pace under a "dl:" key so upload and download
+    reservations never share a slot queue), and records the bytes.
     Multi-range requests receive the whole file (see _single_range);
     conditional headers are not honored on this path.
     """
@@ -1392,7 +1434,7 @@ def stream_download(
     headers = {}
     if cache:
         headers["Cache-Control"] = "public, max-age=31536000, immutable"
-    if throttle_ip and throttle_mbps:
+    if throttle_ip:
         from email.utils import formatdate
         from urllib.parse import quote as _quote
 
@@ -1423,7 +1465,10 @@ def stream_download(
                     chunk = await asyncio.to_thread(_read, fh, min(512 * 1024, remaining))
                     if not chunk:
                         break
-                    await bw_pace(throttle_ip, len(chunk), throttle_mbps)
+                    mbps = download_mbps_for(throttle_ip)
+                    if mbps:
+                        await bw_pace(f"dl:{throttle_ip}", len(chunk), mbps)
+                    dl_record(throttle_ip, len(chunk))
                     remaining -= len(chunk)
                     yield chunk
 

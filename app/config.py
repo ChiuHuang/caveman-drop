@@ -129,14 +129,24 @@ class Settings:
     throttle_min_mbps: int = field(default_factory=lambda: _int("THROTTLE_MIN_MBPS", 40))
     # Public-download policy (see storage.download_gate / stream_download):
     # a public file serves at most DOWNLOAD_MAX_COUNT downloads (0 =
-    # unlimited), then answers 410. Downloads from one IP are paced to
-    # DOWNLOAD_IP_SPEED_MBPS in aggregate (0 = unlimited) -- a speed cap,
-    # never a rejection. Exempt: private (password-uploaded) files, files
-    # uploaded while signed in (meta auth_upload), signed-in requesters,
-    # and folders listed in DOWNLOAD_EXEMPT_FOLDERS (e.g. the CDN folder
-    # CI uploads through the anonymous chunk API).
+    # unlimited), then answers 410. Per-IP download speed is DYNAMIC,
+    # mirroring the upload tiers: full speed until DOWNLOAD_IP_SOFT_MB
+    # within BW_WINDOW_SECONDS, then DOWNLOAD_THROTTLE_MAX_MBPS dropping
+    # DOWNLOAD_TIER_MBPS per DOWNLOAD_TIER_GB down to
+    # DOWNLOAD_THROTTLE_MIN_MBPS -- a speed cap, never a rejection.
+    # DOWNLOAD_THROTTLE_MAX_MBPS=0 disables throttling entirely.
+    # Exempt: private (password-uploaded) files, files uploaded while
+    # signed in (meta auth_upload), signed-in requesters, and folders
+    # listed in DOWNLOAD_EXEMPT_FOLDERS (e.g. the CDN folder CI uploads
+    # through the anonymous chunk API).
     download_max_count: int = field(default_factory=lambda: _int("DOWNLOAD_MAX_COUNT", 100))
-    download_ip_speed_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_IP_SPEED_MBPS", 50))
+    download_ip_soft_bytes: int = field(
+        default_factory=lambda: _int("DOWNLOAD_IP_SOFT_MB", 1024) * 1024**2
+    )
+    download_tier_gb: int = field(default_factory=lambda: _int("DOWNLOAD_TIER_GB", 1))
+    download_tier_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_TIER_MBPS", 10))
+    download_throttle_max_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_THROTTLE_MAX_MBPS", 50))
+    download_throttle_min_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_THROTTLE_MIN_MBPS", 10))
     download_exempt_folders: tuple[str, ...] = field(
         default_factory=lambda: tuple(
             f.strip()

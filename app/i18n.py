@@ -99,6 +99,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "stats_public_files": {ZH: "公開檔案數", EN: "Public files"},
     "stats_total_downloads": {ZH: "總下載次數", EN: "Total downloads"},
     "stats_never": {ZH: "從未下載", EN: "Never downloaded"},
+    "stats_soft": {ZH: "額度", EN: "free up to"},
+    "stats_floor": {ZH: "下限", EN: "floor"},
     "stats_private_files": {ZH: "私人檔案數", EN: "Private files"},
     "drop_hint": {ZH: "放開手上傳", EN: "Drop to upload"},
     "to_folder": {ZH: "已上傳到 {name}", EN: "Uploaded to {name}"},

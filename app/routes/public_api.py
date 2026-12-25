@@ -613,7 +613,7 @@ async def _serve_short_code(request: Request, code: str, preview: bool = False):
         _d = os.path.realpath(dirname)
         _fid_folder = os.path.basename(_d) if _d.startswith(_pub_root + os.sep) else None
         exempt = download_gate(request, dirname, file_id, meta, folder_id=_fid_folder)
-        tip, tmbps = download_throttle(request, exempt)
+        tip = download_throttle(request, exempt)
         return stream_download(
             request,
             path,
@@ -622,7 +622,6 @@ async def _serve_short_code(request: Request, code: str, preview: bool = False):
             content_type=ctype,
             cache=True,
             throttle_ip=tip,
-            throttle_mbps=tmbps,
         )
     pfid = resolve_private_link(request.headers.get("host", ""), stem)
     if pfid:
@@ -726,8 +725,8 @@ async def public_single_download(request: Request, file_id: str, preview: bool =
     path = single_blob(file_id, meta.get("ext", ""))
     ctype = meta.get("content_type") if preview else None
     exempt = download_gate(request, settings.single_dir, file_id, meta)
-    tip, tmbps = download_throttle(request, exempt)
-    return stream_download(request, path, meta.get("filename", file_id), inline=preview, content_type=ctype, throttle_ip=tip, throttle_mbps=tmbps)
+    tip = download_throttle(request, exempt)
+    return stream_download(request, path, meta.get("filename", file_id), inline=preview, content_type=ctype, throttle_ip=tip)
 
 
 @router.post("/api/public/probe")
@@ -856,8 +855,8 @@ async def public_download(request: Request, folder_id: str, file_id: str, previe
     path = payload_path(file_id, fdir, meta.get("ext", ""))
     ctype = meta.get("content_type") if preview else None
     exempt = download_gate(request, fdir, file_id, meta, folder_id=folder_id)
-    tip, tmbps = download_throttle(request, exempt)
-    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype, throttle_ip=tip, throttle_mbps=tmbps)
+    tip = download_throttle(request, exempt)
+    return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype, throttle_ip=tip)
 
 
 class UrlUploadPayload(BaseModel):
