@@ -81,13 +81,18 @@ def nav_items(lang: str, active: str, authed: bool, solo: bool = False) -> list[
     if solo:
         # A private-only host: sign in, drive, sign out. Nothing public.
         if authed:
-            return [("home", t(lang, "drive_title"), "/", "folder")]
+            return [
+                ("home", t(lang, "drive_title"), "/", "folder"),
+                ("stats", t(lang, "nav_stats"), "/stats", "analytics"),
+            ]
         return []
     items = [
         ("home", t(lang, "nav_home"), "/", "home"),
         ("api", t(lang, "nav_api"), "/api", "api"),
         ("docs", t(lang, "nav_docs"), "/docs", "menu_book"),
     ]
+    if authed:
+        items.insert(1, ("stats", t(lang, "nav_stats"), "/stats", "analytics"))
     if not authed:
         # Private mode: no public upload entry after login; sign in lives in
         # the app bar, not the drawer.

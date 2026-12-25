@@ -210,6 +210,65 @@ def download_gate(
     return False
 
 
+def download_analytics(limit_top: int = 50) -> dict[str, Any]:
+    """All download-policy data for the stats page: policy, totals, the
+    most-downloaded public files, and per-folder aggregates. Exempt
+    files (password-uploaded or in an exempt folder) are flagged, never
+    counted: their stored counter stays at whatever it was (0)."""
+    files = public_files()
+    exempt_folders = set(settings.download_exempt_folders)
+
+    def _exempt(f: dict[str, Any]) -> bool:
+        return bool(f.get("auth_upload")) or f.get("folder_id", "") in exempt_folders
+
+    top = []
+    folders: dict[str, dict[str, Any]] = {}
+    total_downloads = 0
+    at_limit = 0
+    never = 0
+    for f in files:
+        dl = int(f.get("downloads") or 0)
+        ex = _exempt(f)
+        total_downloads += dl
+        if settings.download_max_count > 0 and not ex and dl >= settings.download_max_count:
+            at_limit += 1
+        if dl == 0:
+            never += 1
+        top.append({
+            "id": f["id"], "name": f.get("name", f["id"]),
+            "downloads": dl, "size": f.get("size", 0),
+            "folder_id": f.get("folder_id", ""), "folder_name": f.get("folder_name", ""),
+            "ctime": f.get("ctime", 0), "exempt": ex,
+        })
+        key = f.get("folder_id", "") or "(single)"
+        agg = folders.setdefault(key, {
+            "folder_id": f.get("folder_id", ""), "name": f.get("folder_name", "") or key,
+            "files": 0, "downloads": 0, "bytes": 0,
+        })
+        agg["files"] += 1
+        agg["downloads"] += dl
+        agg["bytes"] += int(f.get("size") or 0)
+    top.sort(key=lambda x: x["downloads"], reverse=True)
+    folder_rows = sorted(folders.values(), key=lambda x: x["downloads"], reverse=True)
+    return {
+        "policy": {
+            "max_downloads_per_file": settings.download_max_count,
+            "ip_speed_mbps": settings.download_ip_speed_mbps,
+            "exempt_folders": sorted(exempt_folders),
+        },
+        "totals": {
+            "public_files": len(files),
+            "public_bytes": sum(int(f.get("size") or 0) for f in files),
+            "total_downloads": total_downloads,
+            "files_at_limit": at_limit,
+            "files_never_downloaded": never,
+            "private_files": len(private_files()),
+        },
+        "top_files": top[:max(1, limit_top)],
+        "folders": folder_rows,
+    }
+
+
 def download_throttle(request: Request, exempt: bool) -> tuple[str | None, int | None]:
     """(ip, mbps) to pace this download at, or (None, None) when uncapped."""
     if exempt or settings.download_ip_speed_mbps <= 0:
@@ -1056,6 +1115,7 @@ def _entry_view(file_id: str, meta: dict[str, Any]) -> dict[str, Any]:
         "ctime": meta.get("ctime", 0),
         "content_type": meta.get("content_type") or "application/octet-stream",
         "downloads": int(meta.get("downloads") or 0),
+        "auth_upload": bool(meta.get("auth_upload")),
     }
 
 

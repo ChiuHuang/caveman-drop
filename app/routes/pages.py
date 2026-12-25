@@ -11,11 +11,12 @@ import html
 import os
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 from ..config import settings
 from ..negotiation import wants_html
 from ..storage import (
+    download_analytics,
     get_private_folders,
     get_shares,
     private_files,
@@ -204,6 +205,98 @@ async def login_post(request: Request, password: str = Form(...)):
     if wants_html(request):
         return HTMLResponse(_login_html(request, t(lang, "login_err")), status_code=401)
     return PlainTextResponse("Wrong password.", status_code=401)
+
+
+def _stats_html(request: Request) -> str:
+    lang = lang_for(request)
+    base = base_url(request)
+    data = download_analytics()
+    pol, tot = data["policy"], data["totals"]
+    max_count = pol["max_downloads_per_file"]
+    def _badge(f) -> str:
+        if f["exempt"]:
+            return t(lang, "stats_exempt")
+        if max_count > 0 and f["downloads"] >= max_count:
+            return t(lang, "stats_at_limit")
+        return t(lang, "stats_ok")
+
+    rows = []
+    for f in data["top_files"]:
+        pct = ""
+        if max_count > 0 and not f["exempt"]:
+            pct = f' · {min(100, round(100 * f["downloads"] / max_count))}%'
+        folder = f'<a href="{base}/f/{html.escape(f["folder_id"])}">{html.escape(f["folder_name"] or f["folder_id"][:8])}</a>' if f["folder_id"] else "(single)"
+        rows.append(
+            "<mdui-list-item>"
+            '<mdui-icon slot="icon" name="description"></mdui-icon>'
+            f'<div><div class="fname">{html.escape(f["name"])}</div>'
+            f'<div class="fmeta">{html.escape(fmt_size(f["size"]))} · '
+            f'{html.escape(t(lang, "dl_count", n=f["downloads"]))}{pct} · {folder}</div></div>'
+            f'<span slot="end-icon">{html.escape(_badge(f))}</span>'
+            "</mdui-list-item>"
+        )
+    top_html = (
+        f'<mdui-list class="file-list">{"".join(rows)}</mdui-list>'
+        if rows
+        else f'<p>{html.escape(t(lang, "empty_folder"))}</p>'
+    )
+    folder_rows = "".join(
+        "<mdui-list-item>"
+        '<mdui-icon slot="icon" name="folder"></mdui-icon>'
+        f'<div><div class="fname">{html.escape(g["name"])}</div>'
+        f'<div class="fmeta">{g["files"]} · {html.escape(t(lang, "dl_count", n=g["downloads"]))} · {html.escape(fmt_size(g["bytes"]))}</div></div>'
+        "</mdui-list-item>"
+        for g in data["folders"]
+    )
+    folders_html = (
+        f'<mdui-list class="file-list">{folder_rows}</mdui-list>'
+        if folder_rows
+        else f'<p>{html.escape(t(lang, "empty_folder"))}</p>'
+    )
+    exempt_list = ", ".join(
+        f'<code>{html.escape(fid)}</code>' for fid in pol["exempt_folders"]
+    ) or "—"
+    return page(
+        t(lang, "stats_h"),
+        f"""
+        <div class="stack">
+          <mdui-card variant="outlined" class="card-pad">
+            <h2>{html.escape(t(lang, "stats_policy"))}</h2>
+            <p>{html.escape(t(lang, "stats_max_count"))}: <strong>{max_count or '∞'}</strong></p>
+            <p>{html.escape(t(lang, "stats_speed"))}: <strong>{pol["ip_speed_mbps"] or '∞'} Mbps</strong></p>
+            <p>{html.escape(t(lang, "stats_exempt_folders"))}: {exempt_list}</p>
+          </mdui-card>
+          <mdui-card variant="outlined" class="card-pad">
+            <h2>{html.escape(t(lang, "stats_totals"))}</h2>
+            <p>{html.escape(t(lang, "stats_public_files"))}: {tot["public_files"]} · {html.escape(fmt_size(tot["public_bytes"]))}</p>
+            <p>{html.escape(t(lang, "stats_total_downloads"))}: {tot["total_downloads"]}</p>
+            <p>{html.escape(t(lang, "stats_at_limit"))}: {tot["files_at_limit"]} · {html.escape(t(lang, "stats_never"))}: {tot["files_never_downloaded"]} · {html.escape(t(lang, "stats_private_files"))}: {tot["private_files"]}</p>
+          </mdui-card>
+          <mdui-card variant="outlined" class="card-pad">
+            <h2>{html.escape(t(lang, "stats_top"))}</h2>
+            {top_html}
+          </mdui-card>
+          <mdui-card variant="outlined" class="card-pad">
+            <h2>{html.escape(t(lang, "stats_folders"))}</h2>
+            {folders_html}
+          </mdui-card>
+        </div>""",
+        active="stats",
+        authed=True,
+        lang=lang,
+        solo=private_only(request),
+    )
+
+
+@router.get("/stats")
+async def stats_page(request: Request):
+    if not authed(request):
+        if wants_html(request):
+            return RedirectResponse("/login", status_code=303)
+        return JSONResponse({"error": "authentication required"}, status_code=401)
+    if not wants_html(request):
+        return JSONResponse(download_analytics())
+    return HTMLResponse(_stats_html(request), headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/logout")
