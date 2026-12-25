@@ -139,6 +139,42 @@ def dl_total(ip: str) -> int:
     return sum(b for _, b in dq)
 
 
+_gdl_bw_bytes: deque = deque()
+
+
+def gdl_record(nbytes: int) -> None:
+    now = time.time()
+    _gdl_bw_bytes.append((now, nbytes))
+    _prune(_gdl_bw_bytes, now, float(settings.download_window_seconds))
+
+
+def gdl_total() -> int:
+    now = time.time()
+    _prune(_gdl_bw_bytes, now, float(settings.download_window_seconds))
+    return sum(b for _, b in _gdl_bw_bytes)
+
+
+def global_download_mbps() -> int | None:
+    """Server-wide download ceiling right now (None = disabled).
+
+    Spike (DOWNLOAD_GLOBAL_SPIKE_MBPS) while the window's byte budget
+    lasts -- the average budget plus (spike-average) for
+    DOWNLOAD_GLOBAL_SPIKE_SECONDS -- then the sustained average.
+    The window slides continuously, so the allowance auto-renews.
+    """
+    avg = settings.download_global_avg_mbps
+    if avg <= 0:
+        return None
+    spike = max(settings.download_global_spike_mbps, avg)
+    avg_bps = avg * 1_000_000 / 8
+    spike_bps = spike * 1_000_000 / 8
+    window = float(settings.download_window_seconds)
+    spike_budget = avg_bps * window + (spike_bps - avg_bps) * settings.download_global_spike_seconds
+    if gdl_total() <= spike_budget:
+        return spike
+    return avg
+
+
 def download_mbps_for(ip: str, file_size: int | None = None) -> int | None:
     """Current dynamic download tier for an IP (None = full speed).
 
@@ -305,6 +341,9 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
             "throttle_min_mbps": settings.download_throttle_min_mbps,
             "small_file_max_mb": settings.download_small_file_max_mb,
             "small_file_mbps": settings.download_small_file_mbps,
+            "global_avg_mbps": settings.download_global_avg_mbps,
+            "global_spike_mbps": settings.download_global_spike_mbps,
+            "global_spike_seconds": settings.download_global_spike_seconds,
             "exempt_folders": sorted(exempt_folders),
         },
         "totals": {
@@ -1431,9 +1470,13 @@ def stream_download(
     Throttled (throttle_ip set), the file is streamed by a small
     range-aware generator: before each chunk it asks download_mbps_for
     for the IP's CURRENT tier (full speed up to the soft cap in the
-    window, then stepping down per extra GB), paces through the shared
-    per-IP bucket (bw_pace under a "dl:" key so upload and download
-    reservations never share a slot queue), and records the bytes.
+    window, then stepping down per extra GB) and global_download_mbps
+    for the server-wide ceiling (spike while the window budget lasts,
+    then the sustained average), paces through whichever bucket binds
+    (bw_pace under "dl:<ip>" / "dlglobal" keys so upload, per-IP and
+    global reservations never share a slot queue), and records the
+    bytes in both windows. Exempt (password/private) downloads never
+    enter this path at all.
     Multi-range requests receive the whole file (see _single_range);
     conditional headers are not honored on this path.
     """
@@ -1476,10 +1519,14 @@ def stream_download(
                     chunk = await asyncio.to_thread(_read, fh, min(512 * 1024, remaining))
                     if not chunk:
                         break
-                    mbps = download_mbps_for(throttle_ip, size)
-                    if mbps:
-                        await bw_pace(f"dl:{throttle_ip}", len(chunk), mbps)
+                    per_ip_mbps = download_mbps_for(throttle_ip, size)
+                    glob_mbps = global_download_mbps()
+                    if glob_mbps and (not per_ip_mbps or glob_mbps <= per_ip_mbps):
+                        await bw_pace("dlglobal", len(chunk), glob_mbps)
+                    elif per_ip_mbps:
+                        await bw_pace(f"dl:{throttle_ip}", len(chunk), per_ip_mbps)
                     dl_record(throttle_ip, len(chunk))
+                    gdl_record(len(chunk))
                     remaining -= len(chunk)
                     yield chunk
 

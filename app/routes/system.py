@@ -62,7 +62,11 @@ def _api_payload(request: Request) -> dict:
                 f"{settings.download_throttle_min_mbps} Mbps "
                 f"(small files <= {settings.download_small_file_max_mb} MB start at "
                 f"{settings.download_small_file_mbps} Mbps on the same curve; "
-                "speed cap only, no quota)"
+                f"server-wide sustained {settings.download_global_avg_mbps} Mbps with "
+                f"{settings.download_global_spike_mbps} Mbps spikes up to "
+                f"{settings.download_global_spike_seconds}s per "
+                f"{max(1, settings.download_window_seconds // 60)} min window, "
+                "auto-resetting; password/private files exempt; speed cap only, no quota)"
             ),
         },
         "endpoints": {

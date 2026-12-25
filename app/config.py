@@ -146,8 +146,18 @@ class Settings:
     )
     download_tier_gb: int = field(default_factory=lambda: _int("DOWNLOAD_TIER_GB", 1))
     download_tier_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_TIER_MBPS", 10))
-    download_throttle_max_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_THROTTLE_MAX_MBPS", 50))
-    download_throttle_min_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_THROTTLE_MIN_MBPS", 10))
+    download_throttle_max_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_THROTTLE_MAX_MBPS", 200))
+    download_throttle_min_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_THROTTLE_MIN_MBPS", 50))
+    # Server-wide download ceiling, on top of the per-IP tiers: sustained
+    # DOWNLOAD_GLOBAL_AVG_MBPS across ALL non-exempt downloads, with
+    # bursts to DOWNLOAD_GLOBAL_SPIKE_MBPS allowed until the spike
+    # budget (avg budget + (spike-avg) * spike_seconds within the
+    # window) is spent, then back to the average. The sliding window
+    # resets continuously, so the spike allowance renews by itself.
+    # 0 disables the global cap.
+    download_global_avg_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_GLOBAL_AVG_MBPS", 200))
+    download_global_spike_mbps: int = field(default_factory=lambda: _int("DOWNLOAD_GLOBAL_SPIKE_MBPS", 300))
+    download_global_spike_seconds: int = field(default_factory=lambda: _int("DOWNLOAD_GLOBAL_SPIKE_SECONDS", 50))
     # Small files (whole file <= DOWNLOAD_SMALL_FILE_MAX_MB) ride the same
     # dynamic curve but from a higher start:
     # DOWNLOAD_SMALL_FILE_MBPS drops by the same tier steps to the same

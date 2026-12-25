@@ -101,6 +101,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "stats_never": {ZH: "從未下載", EN: "Never downloaded"},
     "stats_soft": {ZH: "額度", EN: "free up to"},
     "stats_floor": {ZH: "下限", EN: "floor"},
+    "stats_global": {ZH: "全伺服器平均（尖峰）", EN: "Server-wide avg (spike)"},
     "stats_private_files": {ZH: "私人檔案數", EN: "Private files"},
     "drop_hint": {ZH: "放開手上傳", EN: "Drop to upload"},
     "to_folder": {ZH: "已上傳到 {name}", EN: "Uploaded to {name}"},
