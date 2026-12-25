@@ -83,6 +83,7 @@ STRINGS: dict[str, dict[str, str]] = {
         ZH: "單檔上限 {gb} GB・資料夾每 {mins} 分鐘合計上限 {fgb} GB・超量自動降速。",
         EN: "Up to {gb} GB per file · {fgb} GB per folder per {mins} min · throttled past that.",
     },
+    "dl_count": {ZH: "下載 {n} 次", EN: "{n} downloads"},
     "drop_hint": {ZH: "放開手上傳", EN: "Drop to upload"},
     "to_folder": {ZH: "已上傳到 {name}", EN: "Uploaded to {name}"},
     # thread panel

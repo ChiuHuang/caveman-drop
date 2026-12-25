@@ -1055,6 +1055,7 @@ def _entry_view(file_id: str, meta: dict[str, Any]) -> dict[str, Any]:
         "size": meta.get("size", 0),
         "ctime": meta.get("ctime", 0),
         "content_type": meta.get("content_type") or "application/octet-stream",
+        "downloads": int(meta.get("downloads") or 0),
     }
 
 

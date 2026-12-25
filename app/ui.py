@@ -302,10 +302,12 @@ def endpoint_card(lang: str, method: str, path: str, desc: str, href: str | None
     )
 
 
-def _meta_line(f: dict) -> str:
+def _meta_line(f: dict, lang: str = "en") -> str:
     """`652 B · 2026-09-28 16:58 · free-text description` (no MIME noise)."""
     bits = [fmt_size(f.get("bytes", f.get("size", 0)) if "bytes" in f else f.get("size", 0))]
     bits.append(fmt_time(f.get("ctime", 0)))
+    if int(f.get("downloads") or 0) > 0:
+        bits.append(t(lang, "dl_count", n=int(f["downloads"])))
     desc = str(f.get("description", "") or "")
     if desc:
         bits.append(desc)
@@ -349,7 +351,7 @@ def file_rows(lang: str, files: list[dict], folder_id: str, base: str, show_dele
             "<mdui-list-item>"
             '<mdui-icon slot="icon" name="description"></mdui-icon>'
             f'<div><div class="fname">{html.escape(f["name"])}</div>'
-            f'<div class="fmeta">{_meta_line(f)}</div></div>'
+            f'<div class="fmeta">{_meta_line(f, lang)}</div></div>'
             + _row_buttons(lang, f, copy_target, preview, t(lang, "btn_copy_link"))
             + delete_btn
             + "</mdui-list-item>"
@@ -406,7 +408,7 @@ def private_file_rows(
             ">"
             '<mdui-icon slot="icon" name="description"></mdui-icon>'
             f'<div><div class="fname">{html.escape(f["name"])}</div>'
-            f'<div class="fmeta">{_meta_line(f)}</div></div>'
+            f'<div class="fmeta">{_meta_line(f, lang)}</div></div>'
             + _row_buttons(
                 lang,
                 f,
@@ -447,7 +449,7 @@ def share_file_rows(lang: str, files: list[dict], token: str, base: str) -> str:
             "<mdui-list-item>"
             '<mdui-icon slot="icon" name="description"></mdui-icon>'
             f'<div><div class="fname">{html.escape(f["name"])}</div>'
-            f'<div class="fmeta">{_meta_line(f)}</div></div>'
+            f'<div class="fmeta">{_meta_line(f, lang)}</div></div>'
             + _row_buttons(lang, f, dl, f"{dl}?preview=1", t(lang, "btn_copy_link"))
             + "</mdui-list-item>"
         )

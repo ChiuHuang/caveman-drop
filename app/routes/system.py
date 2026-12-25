@@ -48,6 +48,14 @@ def _api_payload(request: Request) -> dict:
                 f"{settings.rate_limit_max_uploads} uploads / IP / "
                 f"{settings.rate_limit_window // 60} min"
             ),
+            "download_limit": (
+                f"{settings.download_max_count or 'unlimited'} downloads per public file "
+                "(then 410; private/password-uploaded files exempt)"
+            ),
+            "download_speed_limit": (
+                f"{settings.download_ip_speed_mbps or 'unlimited'} Mbps per IP "
+                "across concurrent public downloads (speed cap only, no quota)"
+            ),
         },
         "endpoints": {
             "create_folder": {

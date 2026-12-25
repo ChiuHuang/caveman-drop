@@ -55,7 +55,7 @@
       chunksSkipped: "伺服器已有 {n} 個分段，跳過重傳",
       permPick: "非擁有者的權限", permReadonly: "只能讀取", permUpload: "只能上傳",
       permBoth: "讀取＋上傳", sharePick: "分享連結的權限", permOk: "已更新權限",
-      shareMode: "分享連結", qrTitle: "分享 QR 碼",
+      shareMode: "分享連結", qrTitle: "分享 QR 碼", dlCount: "下載 {n} 次",
     },
     en: {
       copied: "Link copied", copyFail: "Copy failed", needFile: "Pick a file first",
@@ -92,7 +92,7 @@
       chunksSkipped: "{n} chunks already on the server — skipped",
       permPick: "Permission for others", permReadonly: "Read only", permUpload: "Upload only",
       permBoth: "Read + upload", sharePick: "Link access", permOk: "Permission updated",
-      shareMode: "Share link", qrTitle: "Share QR code",
+      shareMode: "Share link", qrTitle: "Share QR code", dlCount: "{n} downloads",
     },
   };
   const S = T[LANG === "zh-TW" ? "zh" : "en"];
@@ -203,6 +203,7 @@
     const bits = [fmtMB(f.bytes != null ? f.bytes : f.size || 0)];
     const t2 = fmtTime(f.ctime);
     if (t2) bits.push(t2);
+    if (Number(f.downloads) > 0) bits.push(fill(S.dlCount, { n: f.downloads }));
     if (f.description) bits.push(f.description);
     return bits.join(" · ");
   }
