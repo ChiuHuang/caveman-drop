@@ -249,7 +249,8 @@ async def public_upload(
     text shown next to the file.
     """
     ip = client_ip(request)
-    check_rate_limit(ip)
+    if not request.session.get("auth"):
+        check_rate_limit(ip)  # signed-in uploads skip the anonymous count limit
 
     if folder:
         return await _upload_to_folder(
@@ -502,7 +503,8 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
     `description` is optional free text stored with the file.
     """
     ip = client_ip(request)
-    check_rate_limit(ip)
+    if not request.session.get("auth"):
+        check_rate_limit(ip)  # signed-in uploads skip the anonymous count limit
     claimed_size: int | None = None
     if payload.claim_id:
         claimed_size = claim_take(payload.claim_id, payload.sha256 or "")
@@ -893,7 +895,8 @@ async def public_upload_from_url(request: Request, payload: UrlUploadPayload):
     import httpx
 
     ip = client_ip(request)
-    check_rate_limit(ip)
+    if not request.session.get("auth"):
+        check_rate_limit(ip)  # signed-in uploads skip the anonymous count limit
     url = (payload.url or "").strip()
     if not re.match(r"^https?://\S+$", url, re.IGNORECASE):
         raise HTTPException(400, "Provide an http(s) URL")
