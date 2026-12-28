@@ -177,6 +177,8 @@ def _need_pub_owner(request: Request, folder_id: str) -> None:
     scripts have no owner and stay admin-managed)."""
     if request.session.get("auth"):
         return
+    if query_auth_ok(request, raising=wants_html(request)):
+        return
     owner = str(public_folder_meta(folder_id).get("owner", "") or "")
     if owner and owner == request.session.get("sid"):
         return
