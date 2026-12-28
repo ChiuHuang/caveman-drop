@@ -245,7 +245,9 @@ def _download_exempt(request: Request, dirname: str, meta: dict[str, Any], folde
     A signed-in requester downloading is the owner fetching their own
     files, so that is exempt too. Folders listed in
     DOWNLOAD_EXEMPT_FOLDERS (e.g. a CDN folder fed by CI through the
-    anonymous chunk API) are exempt as a whole.
+    anonymous chunk API) are exempt as a whole, as is any folder whose
+    per-folder download limit was set to 0 (unlimited) from the admin
+    page / POST /api/public/folder/download-limit.
     """
     try:
         if os.path.realpath(dirname) == os.path.realpath(settings.upload_dir):
@@ -256,7 +258,9 @@ def _download_exempt(request: Request, dirname: str, meta: dict[str, Any], folde
         pass
     if meta.get("auth_upload"):
         return True
-    return bool(folder_id) and folder_id in settings.download_exempt_folders
+    if folder_id and folder_id in settings.download_exempt_folders:
+        return True
+    return public_folder_download_limit(folder_id) == 0
 
 
 def download_gate(
@@ -266,7 +270,11 @@ def download_gate(
     meta: dict[str, Any],
     folder_id: str | None = None,
 ) -> bool:
-    """Count one public download; 410 once DOWNLOAD_MAX_COUNT is reached.
+    """Count one public download; 410 once the effective limit is reached.
+
+    The effective limit is the folder's own download_limit (folder.json)
+    when set, else DOWNLOAD_MAX_COUNT. A folder limit of 0 (unlimited)
+    never reaches here: _download_exempt already returned True.
 
     HEAD never counts. Returns True when the download is exempt (no
     counting, no speed cap). The counter persists in the entry sidecar
@@ -277,13 +285,14 @@ def download_gate(
         return True
     if (request.method or "").upper() == "HEAD":
         return False
+    cap = effective_download_limit(folder_id)
     with _download_lock:
         fresh = entry_meta(dirname, file_id) or meta
         count = int(fresh.get("downloads") or 0)
-        if settings.download_max_count > 0 and count >= settings.download_max_count:
+        if cap > 0 and count >= cap:
             raise HTTPException(
                 410,
-                f"Download limit reached for this file ({settings.download_max_count} downloads)",
+                f"Download limit reached for this file ({cap} downloads)",
             )
         fresh["downloads"] = count + 1
         save_entry(dirname, file_id, fresh)
@@ -297,9 +306,22 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
     counted: their stored counter stays at whatever it was (0)."""
     files = public_files()
     exempt_folders = set(settings.download_exempt_folders)
+    # folder_id -> raw per-folder limit (None = inherit global, 0 = unlimited)
+    folder_limits: dict[str, int | None] = {}
+
+    def _folder_limit(fid: str) -> int | None:
+        if fid and fid not in folder_limits:
+            folder_limits[fid] = public_folder_download_limit(fid)
+        return folder_limits.get(fid)
+
+    def _eff_limit(f: dict[str, Any]) -> int:
+        raw = _folder_limit(f.get("folder_id", ""))
+        return settings.download_max_count if raw is None else raw
 
     def _exempt(f: dict[str, Any]) -> bool:
-        return bool(f.get("auth_upload")) or f.get("folder_id", "") in exempt_folders
+        if bool(f.get("auth_upload")) or f.get("folder_id", "") in exempt_folders:
+            return True
+        return _folder_limit(f.get("folder_id", "")) == 0
 
     top = []
     folders: dict[str, dict[str, Any]] = {}
@@ -313,10 +335,11 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
         bw = int(f.get("bandwidth") or 0)
         st = int(f.get("streams") or 0)
         ex = _exempt(f)
+        eff = _eff_limit(f)
         total_downloads += dl
         total_bandwidth += bw
         total_streams += st
-        if settings.download_max_count > 0 and not ex and dl >= settings.download_max_count:
+        if eff > 0 and not ex and dl >= eff:
             at_limit += 1
         if dl == 0:
             never += 1
@@ -324,12 +347,13 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
             "id": f["id"], "name": f.get("name", f["id"]),
             "downloads": dl, "bandwidth": bw, "streams": st, "size": f.get("size", 0),
             "folder_id": f.get("folder_id", ""), "folder_name": f.get("folder_name", ""),
-            "ctime": f.get("ctime", 0), "exempt": ex,
+            "ctime": f.get("ctime", 0), "exempt": ex, "download_limit": eff,
         })
         key = f.get("folder_id", "") or "(single)"
         agg = folders.setdefault(key, {
             "folder_id": f.get("folder_id", ""), "name": f.get("folder_name", "") or key,
             "files": 0, "downloads": 0, "bandwidth": 0, "streams": 0, "bytes": 0,
+            "download_limit": _folder_limit(f.get("folder_id", "")),
         })
         agg["files"] += 1
         agg["downloads"] += dl
@@ -352,7 +376,15 @@ def download_analytics(limit_top: int = 50) -> dict[str, Any]:
             "global_avg_mbps": settings.download_global_avg_mbps,
             "global_spike_mbps": settings.download_global_spike_mbps,
             "global_spike_seconds": settings.download_global_spike_seconds,
-            "exempt_folders": sorted(exempt_folders),
+            # env-exempt folders plus folders un-limited per-folder (limit 0)
+            "exempt_folders": sorted(
+                exempt_folders | {fid for fid, lim in folder_limits.items() if lim == 0}
+            ),
+            # folders with an explicit per-folder limit (0 = unlimited);
+            # folders inheriting the global default are omitted
+            "folder_download_limits": {
+                fid: lim for fid, lim in sorted(folder_limits.items()) if lim is not None
+            },
         },
         "totals": {
             "public_files": len(files),
@@ -1276,6 +1308,7 @@ def public_folder_list(default_name: str = "") -> list[dict[str, Any]]:
                 "count": len(files),
                 "size": sum(f["size"] for f in files),
                 "ctime": max([ctime] + [f["ctime"] for f in files]),
+                "download_limit": public_folder_download_limit(d),
             }
         )
     out.sort(key=lambda x: x["ctime"], reverse=True)
@@ -1811,6 +1844,60 @@ def set_public_folder_perm(folder_id: str, perm: str) -> str:
     with open(os.path.join(public_folder_dir(folder_id), "folder.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False)
     return perm
+
+
+def public_folder_download_limit(folder_id: str | None) -> int | None:
+    """Per-folder download cap from folder.json (`download_limit`).
+
+    None (absent/invalid) = inherit the global DOWNLOAD_MAX_COUNT;
+    0 = unlimited (the folder is exempt, like DOWNLOAD_EXEMPT_FOLDERS);
+    >0 = that many downloads per file in this folder.
+    """
+    if not folder_id:
+        return None
+    raw = public_folder_meta(folder_id).get("download_limit")
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def effective_download_limit(folder_id: str | None = None) -> int:
+    """The cap that actually applies: the folder's own when set, else global."""
+    raw = public_folder_download_limit(folder_id)
+    return settings.download_max_count if raw is None else raw
+
+
+def set_public_folder_download_limit(folder_id: str, limit: int | None) -> int | None:
+    """Set a public folder's per-file download cap in folder.json.
+
+    `limit` is None = clear it (inherit the global default), 0 = unlimited
+    (exempt from the count cap and the download speed throttle), or >0 =
+    that many downloads per file. Returns what stuck (None when cleared).
+    Takes effect on the very next download — no restart needed, unlike
+    DOWNLOAD_EXEMPT_FOLDERS.
+    """
+    if limit is not None:
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "download_limit must be a non-negative integer or null")
+        if limit < 0:
+            raise HTTPException(400, "download_limit must be a non-negative integer or null")
+    meta = public_folder_meta(folder_id)
+    if not meta:
+        raise HTTPException(404, "Folder not found")
+    if limit is None:
+        meta.pop("download_limit", None)
+    else:
+        meta["download_limit"] = limit
+    meta["mtime"] = time.time()
+    with open(os.path.join(public_folder_dir(folder_id), "folder.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False)
+    return limit
 
 
 def resolve_public_folder(

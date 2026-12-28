@@ -128,8 +128,12 @@ class Settings:
     throttle_max_mbps: int = field(default_factory=lambda: _int("THROTTLE_MAX_MBPS", 90))
     throttle_min_mbps: int = field(default_factory=lambda: _int("THROTTLE_MIN_MBPS", 40))
     # Public-download policy (see storage.download_gate / stream_download):
-    # a public file serves at most DOWNLOAD_MAX_COUNT downloads (0 =
-    # unlimited), then answers 410. Per-IP download speed is DYNAMIC,
+    # there is NO global per-file download count limit by default:
+    # DOWNLOAD_MAX_COUNT=0 (unlimited) -- set it >0 in .env only to
+    # re-enable a server-wide cap, after which files answer 410 at the
+    # cap. A folder can still get its own cap (or an explicit unlimited)
+    # from the /stats admin page; see download_exempt_folders below.
+    # Per-IP download speed is DYNAMIC,
     # mirroring the upload tiers: full speed until DOWNLOAD_IP_SOFT_MB
     # within DOWNLOAD_WINDOW_SECONDS, then DOWNLOAD_THROTTLE_MAX_MBPS dropping
     # DOWNLOAD_TIER_MBPS per DOWNLOAD_TIER_GB down to
@@ -139,7 +143,11 @@ class Settings:
     # signed in (meta auth_upload), signed-in requesters, and folders
     # listed in DOWNLOAD_EXEMPT_FOLDERS (e.g. the CDN folder CI uploads
     # through the anonymous chunk API).
-    download_max_count: int = field(default_factory=lambda: _int("DOWNLOAD_MAX_COUNT", 100))
+    # A public folder can also override the count at runtime (folder.json
+    # `download_limit`, set from the /stats admin page or POST
+    # /api/public/folder/download-limit): unset = this global default,
+    # 0 = unlimited/exempt, >0 = per-file cap for that folder only.
+    download_max_count: int = field(default_factory=lambda: _int("DOWNLOAD_MAX_COUNT", 0))
     download_window_seconds: int = field(default_factory=lambda: _int("DOWNLOAD_WINDOW_SECONDS", 60))
     download_ip_soft_bytes: int = field(
         default_factory=lambda: _int("DOWNLOAD_IP_SOFT_MB", 1024) * 1024**2

@@ -10,7 +10,9 @@ from __future__ import annotations
 import html
 import os
 
-from fastapi import APIRouter, Form, Request
+from typing import Optional
+
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 from ..config import settings
@@ -26,6 +28,7 @@ from ..storage import (
     public_folder_list,
     public_folder_meta,
     public_folder_name,
+    set_public_folder_download_limit,
     short_code,
 )
 from ..i18n import lang_for, t
@@ -214,17 +217,19 @@ def _stats_html(request: Request) -> str:
     pol, tot = data["policy"], data["totals"]
     max_count = pol["max_downloads_per_file"]
     def _badge(f) -> str:
+        eff = f.get("download_limit", max_count)
         if f["exempt"]:
             return t(lang, "stats_exempt")
-        if max_count > 0 and f["downloads"] >= max_count:
+        if eff > 0 and f["downloads"] >= eff:
             return t(lang, "stats_at_limit")
         return t(lang, "stats_ok")
 
     rows = []
     for f in data["top_files"]:
+        eff = f.get("download_limit", max_count)
         pct = ""
-        if max_count > 0 and not f["exempt"]:
-            pct = f' · {min(100, round(100 * f["downloads"] / max_count))}%'
+        if eff > 0 and not f["exempt"]:
+            pct = f' · {min(100, round(100 * f["downloads"] / eff))}%'
         folder = f'<a href="{base}/f/{html.escape(f["folder_id"])}">{html.escape(f["folder_name"] or f["folder_id"][:8])}</a>' if f["folder_id"] else "(single)"
         rows.append(
             "<mdui-list-item>"
@@ -243,14 +248,41 @@ def _stats_html(request: Request) -> str:
         if rows
         else f'<p>{html.escape(t(lang, "empty_folder"))}</p>'
     )
-    folder_rows = "".join(
-        "<mdui-list-item>"
-        '<mdui-icon slot="icon" name="folder"></mdui-icon>'
-        f'<div><div class="fname">{html.escape(g["name"])}</div>'
-        f'<div class="fmeta">{g["files"]} · {html.escape(t(lang, "dl_count", n=g["downloads"]))} · {html.escape(fmt_size(g.get("bandwidth", 0)))} · {html.escape(fmt_size(g["bytes"]))}</div></div>'
-        "</mdui-list-item>"
-        for g in data["folders"]
-    )
+    def _limit_text(raw) -> str:
+        if raw is None:
+            return t(lang, "stats_dl_global", n=max_count or "∞")
+        if raw == 0:
+            return t(lang, "stats_dl_unlimited_val")
+        return str(raw)
+
+    folder_row_list = []
+    for g in data["folders"]:
+        raw = g.get("download_limit")
+        controls = ""
+        if g.get("folder_id"):
+            fid = html.escape(g["folder_id"])
+            controls = (
+                f'<form slot="end-icon" class="dl-limit-form" method="post" action="/stats/folder-limit">'
+                f'<input type="hidden" name="folder_id" value="{fid}">'
+                f'<input type="number" name="download_limit" min="0" step="1" inputmode="numeric" '
+                f'placeholder="{html.escape(_limit_text(raw))}" '
+                f'value="{"" if raw is None else html.escape(str(raw))}" '
+                f'aria-label="{html.escape(t(lang, "stats_dl_limit"))}" '
+                f'title="{html.escape(t(lang, "stats_dl_limit"))}">'
+                f'<button type="submit" name="preset" value="set">{html.escape(t(lang, "stats_dl_set"))}</button>'
+                f'<button type="submit" name="preset" value="unlimited">{html.escape(t(lang, "stats_dl_unlimited"))}</button>'
+                f'<button type="submit" name="preset" value="default">{html.escape(t(lang, "stats_dl_default"))}</button>'
+                f"</form>"
+            )
+        folder_row_list.append(
+            "<mdui-list-item>"
+            '<mdui-icon slot="icon" name="folder"></mdui-icon>'
+            f'<div><div class="fname">{html.escape(g["name"])}</div>'
+            f'<div class="fmeta">{g["files"]} · {html.escape(t(lang, "dl_count", n=g["downloads"]))} · {html.escape(fmt_size(g.get("bandwidth", 0)))} · {html.escape(fmt_size(g["bytes"]))} · {html.escape(t(lang, "stats_dl_limit"))}: {html.escape(_limit_text(raw))}</div></div>'
+            f"{controls}"
+            "</mdui-list-item>"
+        )
+    folder_rows = "".join(folder_row_list)
     folders_html = (
         f'<mdui-list class="file-list">{folder_rows}</mdui-list>'
         if folder_rows
@@ -300,6 +332,44 @@ async def stats_page(request: Request):
     if not wants_html(request):
         return JSONResponse(download_analytics())
     return HTMLResponse(_stats_html(request), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/stats/folder-limit")
+async def stats_folder_limit(
+    request: Request,
+    folder_id: str = Form(...),
+    download_limit: Optional[str] = Form(None),
+    preset: Optional[str] = Form(None),
+):
+    """Admin page form: set/clear a public folder's per-file download cap.
+
+    preset=unlimited -> 0 (unlimited, exempt), preset=default -> clear
+    (inherit the global DOWNLOAD_MAX_COUNT, itself unlimited by default),
+    preset=set (or no preset) -> the number typed in the box (empty =
+    clear). Applies to the next download; no restart needed.
+    """
+    if not authed(request):
+        if wants_html(request):
+            return RedirectResponse("/login", status_code=303)
+        return JSONResponse({"error": "authentication required"}, status_code=401)
+    if preset == "unlimited":
+        limit: Optional[int] = 0
+    elif preset == "default":
+        limit = None
+    elif download_limit is None or str(download_limit).strip() == "":
+        limit = None
+    else:
+        try:
+            limit = int(str(download_limit).strip())
+        except ValueError:
+            raise HTTPException(400, "download_limit must be a non-negative integer")
+    try:
+        set_public_folder_download_limit(folder_id, limit)
+    except HTTPException:
+        raise
+    if wants_html(request):
+        return RedirectResponse("/stats", status_code=303)
+    return JSONResponse({"success": True, "folder_id": folder_id, "download_limit": limit})
 
 
 @router.get("/logout")

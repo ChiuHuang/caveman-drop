@@ -33,6 +33,7 @@ from ..storage import (
     delete_file_entry,
     delete_private_folder,
     delete_public_folder,
+    effective_download_limit,
     entry_meta,
     find_public_entry_dir,
     forget_short_code,
@@ -55,6 +56,7 @@ from ..storage import (
     revoke_share,
     save_entry,
     set_private_folder_perm,
+    set_public_folder_download_limit,
     speed_probe,
     store_blob,
     stream_download,
@@ -127,6 +129,13 @@ class RenamePayload(BaseModel):
 class PermPayload(BaseModel):
     folder_id: str
     perm: str
+
+
+class DownloadLimitPayload(BaseModel):
+    folder_id: str
+    # None (omitted/null) = inherit the global DOWNLOAD_MAX_COUNT;
+    # 0 = unlimited (exempt); >0 = per-file download cap for this folder.
+    download_limit: Optional[int] = None
 
 
 class FileRenamePayload(BaseModel):
@@ -297,6 +306,28 @@ async def rename_pub_folder(request: Request, payload: RenamePayload):
         payload.folder_id, payload.name, t(lang_for(request), "unnamed_folder")
     )
     return {"success": True, "folder_id": payload.folder_id, "name": name}
+
+
+@router.post("/api/public/folder/download-limit")
+async def pub_folder_download_limit(request: Request, payload: DownloadLimitPayload):
+    """Set a public folder's per-file download cap (folder.json).
+
+    `download_limit`: >0 = that many downloads per file in the folder,
+    0 = unlimited (exempt from the count cap and the speed throttle),
+    null/omitted = clear it and inherit the global DOWNLOAD_MAX_COUNT.
+    Takes effect on the next download, no restart. The admin (the /stats
+    page posts here via /stats/folder-limit), or the browser session that
+    created the folder.
+    """
+    _need_pub_owner(request, payload.folder_id)
+    limit = set_public_folder_download_limit(payload.folder_id, payload.download_limit)
+    return {
+        "success": True,
+        "folder_id": payload.folder_id,
+        "download_limit": limit,
+        "effective_download_limit": effective_download_limit(payload.folder_id),
+        "download_max_count": settings.download_max_count,
+    }
 
 
 @router.post("/api/files/rename")

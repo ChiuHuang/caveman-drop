@@ -41,11 +41,13 @@ from ..storage import (
     download_throttle,
     client_ip,
     create_public_folder,
+    effective_download_limit,
     entry_meta,
     folder_lock,
     payload_path,
     probe_check,
     public_folder_dir,
+    public_folder_download_limit,
     public_folder_files,
     public_folder_meta,
     public_folder_name,
@@ -820,6 +822,9 @@ async def public_folder_api(request: Request, folder_id: str):
             "perm": gate["perm"],
             "owned": gate["owned"],
             "can_upload": gate["can_upload"],
+            # per-folder download cap: null = global default, 0 = unlimited
+            "download_limit": public_folder_download_limit(folder_id),
+            "download_max_count": effective_download_limit(folder_id),
             "files": files,
         }
     lang = lang_for(request)

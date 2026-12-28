@@ -49,8 +49,14 @@ def _api_payload(request: Request) -> dict:
                 f"{settings.rate_limit_window // 60} min"
             ),
             "download_limit": (
-                f"{settings.download_max_count or 'unlimited'} downloads per public file "
-                "(then 410; private/password-uploaded files exempt)"
+                "unlimited downloads per public file by default (no count cap); "
+                "a signed-in admin can set a per-folder cap (or explicit unlimited) "
+                "from the /stats admin page or POST /api/public/folder/download-limit; "
+                "private/password-uploaded files exempt"
+                if settings.download_max_count == 0 else
+                f"{settings.download_max_count} downloads per public file "
+                "(then 410; per-folder override from the /stats admin page; "
+                "private/password-uploaded files exempt)"
             ),
             "download_speed_limit": (
                 f"dynamic per IP: full speed up to "
@@ -199,6 +205,20 @@ def _api_payload(request: Request) -> dict:
                     "`perm` at creation, and assigns the folder to the creating session."
                 ),
             },
+            "folder_download_limit": {
+                "method": "POST",
+                "url": f"{base}/api/public/folder/download-limit",
+                "body": {"folder_id": "<uuid>", "download_limit": "0 | >0 | null"},
+                "notes": (
+                    "Set a public folder's per-file download cap. >0 = at most that many "
+                    "downloads per file in the folder (then 410); 0 = unlimited (exempt "
+                    "from the count cap and the download speed throttle); null/omitted = "
+                    "clear it and inherit the global default (unlimited unless "
+                    "DOWNLOAD_MAX_COUNT is set >0 in .env). Stored in folder.json, takes "
+                    "effect on the next download, no restart. Admin (the /stats admin page "
+                    "has a form for this), or the session that created the folder."
+                ),
+            },
             "private_drive": {
                 "method": "GET",
                 "url": f"{base}/?folder={{folder_id}}",
@@ -242,6 +262,7 @@ async def api_root(request: Request):
             ("GET", "/api/public/file/{folder_id}/{file_id}", "單一檔案資訊與下載網址。", None),
             ("GET", "/dl/pub/{folder_id}/{file_id}", "下載檔案本體。支援 Range 續傳 / 並行。", None),
             ("GET", "/{code}.{ext}", "短網址：sha256 前綴，immutable，可進 CDN。", None),
+            ("POST", "/api/public/folder/download-limit", "設定單一資料夾的每檔下載上限（管理員；0 = 不限）。", "/stats"),
             ("GET", "/api/files", "私人檔案清單（需密碼登入）。", "/login"),
             ("POST", "/api/upload_chunk + /api/merge_chunks", "私人分段上傳（登入後不限速）。", "/login"),
         ]
@@ -253,6 +274,7 @@ async def api_root(request: Request):
             ("GET", "/api/public/file/{folder_id}/{file_id}", "Single file metadata and download URL.", None),
             ("GET", "/dl/pub/{folder_id}/{file_id}", "Download bytes. Supports Range for resume/parallel.", None),
             ("GET", "/{code}.{ext}", "Short link: sha256 prefix, immutable, CDN friendly.", None),
+            ("POST", "/api/public/folder/download-limit", "Set one folder's per-file download cap (admin; 0 = unlimited).", "/stats"),
             ("GET", "/api/files", "Private file list (password required).", "/login"),
             ("POST", "/api/upload_chunk + /api/merge_chunks", "Private chunked upload (unthrottled when signed in).", "/login"),
         ]
@@ -429,6 +451,21 @@ Admin only (password session, `?auth=`, or `?token=`). Only the display name
 changes — the folder id, its share URL and every file link keep working.
 POST {base}/api/folders/rename does the same for a private folder.
 
+## Admin: set a folder's download limit
+POST {base}/api/public/folder/download-limit
+JSON: {{"folder_id": "<uuid>", "download_limit": 0}}
+Admin only (password session or `?auth=`), or the session that created the
+folder. `download_limit`: >0 = at most that many downloads per file in the
+folder (then 410); 0 = unlimited (exempt from the count cap and the download
+speed throttle); null/omitted = clear it and inherit the global default.
+There is no global download count limit by default — public files are
+unlimited unless DOWNLOAD_MAX_COUNT is set >0 in .env or a folder gets its
+own cap here. Stored in the folder's folder.json, so it applies on the next
+download with no restart (unlike DOWNLOAD_EXEMPT_FOLDERS in .env). The
+signed-in /stats admin page has a per-folder form for the same setting
+(POST /stats/folder-limit). GET /api/public/folder/{{folder_id}} reports
+`download_limit` (null = inherit) and the effective `download_max_count`.
+
 ## Admin: the private drive
 GET {base}/?folder={{folder_id}}
 Signed-in view: folder tiles (each one a drop target), a breadcrumb, and the
@@ -448,6 +485,8 @@ GET {base}/api (JSON index)
 - Folders are capped per {bw_window}-minute bandwidth window
   ({folder_gb} GB), not by stored total.
 - Upload rate limit: {rate} attempts per IP per {window_min} minutes.
+- Downloads have no per-file count limit by default (a folder can be given
+  its own cap, or an explicit unlimited, from the /stats admin page).
 - Fair use: heavy uploaders are transparently slowed down; logged-in
   sessions are exempt.
 - Identical bytes are stored once: `file_id` is the SHA-256 of the

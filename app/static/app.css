@@ -84,6 +84,10 @@ body, input, button, textarea, select {
 .fname { font-weight: 600; overflow-wrap: anywhere; }
 .fmeta { font-size: .8rem; opacity: .65; }
 .file-list { border-radius: 12px; }
+/* /stats per-folder download-limit form (admin) */
+.dl-limit-form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.dl-limit-form input[type="number"] { width: 6.5em; max-width: 100%; padding: 4px 6px; font: inherit; font-size: .85rem; }
+.dl-limit-form button { padding: 4px 10px; font: inherit; font-size: .85rem; cursor: pointer; }
 .empty { padding: 20px; text-align: center; opacity: .8; }
 .form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
 form[data-chunked] input[type="file"] { flex: 1 1 240px; min-width: 170px; max-width: 100%; }
