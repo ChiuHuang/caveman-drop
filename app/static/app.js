@@ -395,7 +395,9 @@
     try {
       if (typeof makeSha256 === "undefined") return randomUuid();
       const h = makeSha256();
-      h.update(new TextEncoder().encode(`${file.name}\0${file.size}\0${file.lastModified || 0}`));
+      // webkitRelativePath (folder uploads) keeps same-named files from
+      // different subfolders from colliding into one chunk directory.
+      h.update(new TextEncoder().encode(`${file.webkitRelativePath || file.name}\0${file.size}\0${file.lastModified || 0}`));
       return uuidFromSha256(h.digestHex());
     } catch (e) { return randomUuid(); }
   }
@@ -1048,11 +1050,50 @@
     if (sel) sel.value = folderId || "";
   }
 
+  // Expand a drop payload into Files, walking dropped FOLDERS via
+  // webkitGetAsEntry — `dataTransfer.files` is empty for a folder drop in
+  // Chrome, which made folder drag-and-drop silently do nothing. Files
+  // found inside directories get their relative path stamped on as
+  // webkitRelativePath (provisionalUploadId uses it so same-named files
+  // from different subfolders do not collide into one chunk dir).
+  async function droppedFiles(dataTransfer) {
+    const fallback = () => Array.from((dataTransfer && dataTransfer.files) || []);
+    const items = Array.from((dataTransfer && dataTransfer.items) || []).filter((i) => i.kind === "file");
+    if (!items.length || !items[0].webkitGetAsEntry) return fallback();
+    const out = [];
+    const entryFile = (entry) => new Promise((resolve) => {
+      entry.file((f) => resolve(f), () => resolve(null));
+    });
+    async function walk(entry, prefix) {
+      if (entry.isFile) {
+        const f = await entryFile(entry);
+        if (f) {
+          try { Object.defineProperty(f, "webkitRelativePath", { value: prefix + entry.name }); } catch (e) { /* read-only here: name+size+mtime still apply */ }
+          out.push(f);
+        }
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        let batch;
+        do {
+          batch = await new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+          for (const child of batch) await walk(child, prefix + entry.name + "/");
+        } while (batch.length);
+      }
+    }
+    for (const item of items) {
+      const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+      if (entry) await walk(entry, "");
+      else if (item.getAsFile) { const f = item.getAsFile(); if (f) out.push(f); }
+    }
+    return out.length ? out : fallback();
+  }
+
   async function uploadDropped(files, scope, folderId, label) {
     const form = formForScope(scope);
     if (!form) { window.toast(S.switchTab); return; }
     setTargetFolder(form, scope, folderId);
     const list = Array.from(files);
+    if (!list.length) { window.toast(S.needFile); return; }
     for (let i = 0; i < list.length; i++) {
       if (list.length > 1) window.toast(fill(S.multi, { i: i + 1, n: list.length, name: list[i].name }));
       await chunkedUpload(form, list[i]);
@@ -1208,20 +1249,21 @@
       root.querySelectorAll(".dragover").forEach((el) => el.classList.remove("dragover"));
       if (hint) hint.hidden = true;
       const move = readMove(ev);
+      const files = await droppedFiles(ev.dataTransfer);
       if (target) {
         const scope = scopeOf(target) || (target.getAttribute("data-dropscope") || "private");
         const folderId = target.getAttribute("data-dropfolder") || "";
         const label = target.getAttribute("data-droplabel") || "";
-        if (move && ev.dataTransfer.files.length === 0) {
+        if (move && !files.length) {
           if ((move.scope || scope) !== scope) { window.toast(S.noCross); return; }
           return moveDropped(move.id, scope, folderId, label, move.from);
         }
-        return uploadDropped(ev.dataTransfer.files, scope, folderId, label);
+        return uploadDropped(files, scope, folderId, label);
       }
       // dropped on empty page space: the uploader that is on screen, into the
       // folder the drive is currently showing
       const ctx = dropContext();
-      return uploadDropped(ev.dataTransfer.files, ctx.scope, ctx.folderId, "");
+      return uploadDropped(files, ctx.scope, ctx.folderId, "");
     });
 
     function hasFiles(ev) {
@@ -1285,15 +1327,16 @@
     document.querySelectorAll("form[data-chunked]").forEach((form) => {
       form.addEventListener("submit", async (ev) => {
         ev.preventDefault();
-        let files;
-        if (form.dataset.dirpick === "1") {
-          const dIn = form.querySelector('input[name="dir_files"]');
-          files = Array.from((dIn && dIn.files) || []);
-          delete form.dataset.dirpick;
-        } else {
-          const input = form.querySelector('input[name="file"]');
-          files = Array.from((input && input.files) || []);
-        }
+        // Upload whichever picker actually has files (the change handler
+        // clears the other input, so a stale folder pick cannot win over a
+        // fresh file pick). The dirpick flag alone is not reliable: it
+        // survives a cancelled picker.
+        const dIn = form.querySelector('input[name="dir_files"]');
+        const fIn = form.querySelector('input[name="file"]');
+        let files = [];
+        if (dIn && dIn.files && dIn.files.length) files = Array.from(dIn.files);
+        else if (fIn && fIn.files && fIn.files.length) files = Array.from(fIn.files);
+        delete form.dataset.dirpick;
         if (!files.length) { window.toast(S.needFile); return; }
         for (let i = 0; i < files.length; i++) {
           if (files.length > 1) window.toast(fill(S.multi, { i: i + 1, n: files.length, name: files[i].name }));
@@ -1318,7 +1361,11 @@
     // 挑完檔直接送出表單（含 dir picker、取消時不送）
     document.querySelectorAll("form[data-chunked] input[type=file]").forEach((input) => {
       input.addEventListener("change", () => {
-        if (input.files && input.files.length && input.form) input.form.requestSubmit();
+        if (input.files && input.files.length && input.form) {
+          const other = input.form.querySelector(input.name === "dir_files" ? 'input[name="file"]' : 'input[name="dir_files"]');
+          if (other) other.value = "";
+          input.form.requestSubmit();
+        }
       });
     });
 

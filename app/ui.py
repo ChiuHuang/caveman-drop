@@ -499,7 +499,7 @@ def _private_upload_form(lang: str, folder_id: str = "") -> str:
     return f"""
           <form class="drive-upload" action="/api/upload_chunk" method="post"
                 data-chunked data-merge="/api/merge_chunks">
-            <input type="file" name="file" multiple required class="visually-hidden">
+            <input type="file" name="file" multiple class="visually-hidden">
             <input type="file" name="dir_files" webkitdirectory class="visually-hidden" aria-hidden="true">
             <input type="hidden" name="folder_id" value="{html.escape(folder_id)}">
             {thread_panel(lang)}
@@ -681,12 +681,15 @@ def drive_panel(
 
 def _upload_row(lang: str, folder: str | None = None) -> str:
     """File row (picker + whole-folder picker) per line; folder id only via drop
-    target or the hidden field on a folder page."""
+    target or the hidden field on a folder page. Neither file input is
+    `required`: the JS submit handler uploads whichever input has files, and
+    a required-but-empty `file` input makes requestSubmit() fail validation
+    outright when the user picked a folder via dir_files instead."""
     field = f'<input type="hidden" name="folder" value="{html.escape(folder or "")}">'
     label = t(lang, "btn_add_folder") if folder else t(lang, "btn_upload")
     return f"""
               <div class="form-row">
-                <input type="file" name="file" multiple required>
+                <input type="file" name="file" multiple>
                 <input type="file" name="dir_files" webkitdirectory
                        class="visually-hidden" aria-hidden="true">
                 <mdui-button type="submit" icon="cloud_upload">{html.escape(label)}</mdui-button>
