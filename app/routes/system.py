@@ -337,7 +337,8 @@ the proxy forwards the request but the browser never receives our Set-Cookie,
 so a cookie session cannot work. Pass the parameter on every request instead.
 Honoured over HTTPS only, never echoed into a response or redirect
 (`/login?auth=…` redirects to `/` and drops it), and 10 wrong guesses from one
-IP lock it out for 10 minutes. `?token=<mobile token>` also works as before.
+IP lock it out for 10 minutes — the same budget covers `POST /login` form
+attempts. `?token=<mobile token>` also works as before.
 
 ## Private-only hosts
 `PRIVATE_ONLY_HOSTS` (default `pvf.chiuhuang.dev`) lists the domains that serve
@@ -427,6 +428,15 @@ GET {base}/api/public/file/{{folder_id}}/{{file_id}}
 ## Download
 GET {base}/dl/pub/{{folder_id}}/{{file_id}}
 Supports HTTP Range requests.
+
+## Image thumbnails
+GET {base}/thumb/pub/{{folder_id}}/{{file_id}}   (public folder file)
+GET {base}/thumb/single/{{file_id}}              (folderless public file)
+GET {base}/thumb/{{file_id}}                     (private file, signed-in only)
+GET {base}/thumb/sh/{{token}}/{{file_id}}        (shared folder link)
+480px JPEG preview (THUMB_WIDTH), generated once per file and cached by its
+sha256 id. Same access rules as the matching download, but thumbnails never
+count against the folder download limit. Non-image/corrupt files return 404.
 
 ## Download a whole folder as .zip
 GET {base}/zip/f/{{folder_id}}          (public folder)

@@ -9,7 +9,9 @@ Two ways in:
   session cannot work that way.
 
 ``?auth=`` is only honoured over HTTPS, is never echoed back into any response
-or redirect, and repeated failures from one IP are throttled.
+or redirect, and repeated failures from one IP are throttled. The same
+per-IP failure budget covers ``POST /login`` form attempts, so neither
+door can be brute-forced while the other stays open.
 """
 
 from __future__ import annotations
@@ -21,7 +23,6 @@ from fastapi import HTTPException, Request
 
 from .config import settings
 from .negotiation import wants_html
-from .storage import client_ip
 from .urls import is_https
 from uuid import uuid4
 
@@ -45,6 +46,37 @@ def _note_failure(ip: str) -> None:
     _fails.setdefault(ip, []).append(now)
 
 
+def auth_ip(request: Request) -> str:
+    """IP to key login-throttle buckets by.
+
+    Behind the usual Caddy reverse proxy, the proxy appends the real peer
+    as the LAST ``X-Forwarded-For`` entry, so take the last one — the first
+    entry is client-controlled and trivially spoofed to dodge a lockout
+    (``storage.client_ip`` takes the first, which is fine for bandwidth
+    accounting behind a real CDN but not for auth). With no XFF at all
+    (direct/local), fall back to the connection peer.
+    """
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        return xff.split(",")[-1].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def login_throttled(request: Request) -> bool:
+    """True once this IP has spent its failed-login budget (429 territory)."""
+    return _too_many(auth_ip(request))
+
+
+def note_login_failure(request: Request) -> None:
+    _note_failure(auth_ip(request))
+
+
+def note_login_success(request: Request) -> None:
+    """A good password clears the slate, so the owner's own typos don't
+    compound into a lockout on a shared (CGNAT) address."""
+    _fails.pop(auth_ip(request), None)
+
+
 def query_auth_ok(request: Request, raising: bool = True) -> bool:
     """True when ``?auth=<PASSWORD>`` matches. HTTPS only.
 
@@ -55,12 +87,13 @@ def query_auth_ok(request: Request, raising: bool = True) -> bool:
     got = (request.query_params.get("auth") or "").strip()
     if not got or not is_https(request):
         return False
-    ip = client_ip(request)
+    ip = auth_ip(request)
     if _too_many(ip):
         if raising:
             raise HTTPException(429, "Too many failed ?auth= attempts, try again later")
         return False
     if hmac.compare_digest(got, settings.password):
+        note_login_success(request)
         return True
     _note_failure(ip)
     return False

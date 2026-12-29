@@ -9,5 +9,6 @@ airdrop_tmp/
 public_uploads/
 public_singles/
 bin/
+thumbs/
 mobile_token.txt
 *.log

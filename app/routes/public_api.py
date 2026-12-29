@@ -37,6 +37,7 @@ from ..storage import (
     check_rate_limit,
     chunk_dir,
     clean_name,
+    download_capped,
     download_gate,
     download_throttle,
     client_ip,
@@ -78,6 +79,7 @@ from ..storage import (
 from ..i18n import lang_for, t
 from ..ui import file_rows, fmt_size, page
 from ..auth import session_sid
+from ..thumbs import thumbnail_path
 from ..urls import base_url
 
 router = APIRouter()
@@ -866,6 +868,52 @@ async def public_download(request: Request, folder_id: str, file_id: str, previe
     exempt = download_gate(request, fdir, file_id, meta, folder_id=folder_id)
     tip = download_throttle(request, exempt)
     return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype, throttle_ip=tip, count_dir=fdir, count_id=file_id)
+
+
+def _thumb_response(request: Request, file_id: str, dirname: str, meta: dict, folder_id: str | None):
+    """Shared tail of the public thumbnail routes: honours the download
+    cap (410 once reached) without incrementing it — a thumbnail is a
+    preview of bytes already counted, not a download of its own."""
+    if download_capped(request, dirname, meta, folder_id=folder_id):
+        cap = effective_download_limit(folder_id)
+        raise HTTPException(410, f"Download limit reached for this file ({cap} downloads)")
+    thumb = thumbnail_path(file_id, payload_path(file_id, dirname, meta.get("ext", "")))
+    if thumb is None:
+        raise HTTPException(404, "No thumbnail for this file")
+    return FileResponse(
+        thumb,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=31536000, immutable", "X-Robots-Tag": "noindex"},
+    )
+
+
+@router.get("/thumb/pub/{folder_id}/{file_id}")
+@router.head("/thumb/pub/{folder_id}/{file_id}")
+def public_thumb(request: Request, folder_id: str, file_id: str):
+    gate = _folder_gate(request, folder_id)
+    if not gate["can_read"]:
+        raise HTTPException(403, "This folder is upload-only")
+    validate_file_id(file_id)
+    fdir = public_folder_dir(folder_id)
+    meta = entry_meta(fdir, file_id)
+    if meta is None:
+        raise HTTPException(404)
+    return _thumb_response(request, file_id, fdir, meta, folder_id)
+
+
+@router.get("/thumb/single/{file_id}")
+@router.head("/thumb/single/{file_id}")
+def public_single_thumb(request: Request, file_id: str):
+    validate_file_id(file_id)
+    found = public_file_by_id(file_id)
+    if found is None:
+        raise HTTPException(404)
+    dirname, meta = found
+    # Folder entries are served by /thumb/pub/...; this route is singles only.
+    _pub_root = os.path.realpath(settings.public_dir)
+    if os.path.realpath(dirname).startswith(_pub_root + os.sep):
+        raise HTTPException(404)
+    return _thumb_response(request, file_id, dirname, meta, None)
 
 
 class UrlUploadPayload(BaseModel):

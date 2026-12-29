@@ -97,6 +97,10 @@ class Settings:
     # Content-addressed blob store: one copy of each sha256, shared by every
     # folder/single that links the same bytes.
     bin_dir: str = field(default_factory=lambda: os.getenv("BIN_DIR", "bin"))
+    # Generated image thumbnails, cached under the content's file_id
+    # (see app/thumbs.py). Pure cache: safe to delete, regenerated on demand.
+    thumb_dir: str = field(default_factory=lambda: os.getenv("THUMB_DIR", "thumbs"))
+    thumb_width: int = field(default_factory=lambda: _int("THUMB_WIDTH", 480))
     max_file_size: int = field(
         default_factory=lambda: _int("MAX_FILE_SIZE_GB", 5) * 1024**3
     )
@@ -191,7 +195,7 @@ class Settings:
                 self.port = int(os.getenv("SERVER_PORT", str(self.port)))
             except ValueError:
                 pass
-        for d in (self.upload_dir, self.tmp_dir, self.public_dir, self.single_dir, self.bin_dir):
+        for d in (self.upload_dir, self.tmp_dir, self.public_dir, self.single_dir, self.bin_dir, self.thumb_dir):
             os.makedirs(d, exist_ok=True)
 
 

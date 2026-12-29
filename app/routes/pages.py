@@ -7,6 +7,7 @@ no public upload affordances are shown.
 
 from __future__ import annotations
 
+import hmac
 import html
 import os
 
@@ -33,7 +34,7 @@ from ..storage import (
 )
 from ..i18n import lang_for, t
 from ..ui import drive_panel, file_rows, fmt_size, page, public_upload_form
-from ..auth import authed
+from ..auth import authed, login_throttled, note_login_failure, note_login_success
 from ..urls import base_url, private_only
 from .public_api import _folder_gate
 
@@ -199,12 +200,20 @@ async def login_get(request: Request):
 
 @router.post("/login")
 async def login_post(request: Request, password: str = Form(...)):
-    if password == settings.password:
+    lang = lang_for(request)
+    # Same per-IP failure budget as ?auth= (see app/auth.py): the form door
+    # must not be brute-forceable just because the query door is throttled.
+    if login_throttled(request):
+        if wants_html(request):
+            return HTMLResponse(_login_html(request, t(lang, "login_throttled")), status_code=429)
+        return PlainTextResponse("Too many failed login attempts, try again later.", status_code=429)
+    if hmac.compare_digest(password, settings.password):
+        note_login_success(request)
         request.session["auth"] = True
         if wants_html(request):
             return RedirectResponse("/", status_code=303)
         return PlainTextResponse("Login successful. GET / for the server description.")
-    lang = lang_for(request)
+    note_login_failure(request)
     if wants_html(request):
         return HTMLResponse(_login_html(request, t(lang, "login_err")), status_code=401)
     return PlainTextResponse("Wrong password.", status_code=401)

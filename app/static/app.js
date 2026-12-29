@@ -216,12 +216,20 @@
     const copyTarget = f.short_url || dl;
     const copyLabel = f.short_url ? S.copyLink : S.directLink;
     const delUrl = pub ? `/delpub/${f.id}?folder=${encodeURIComponent(f.folder_id || "")}` : `/del/${f.id}`;
+    const isImg = /\.(jpe?g|png|gif|webp|bmp|tiff?)$/i.test(f.name || "")
+      || /^image\/(jpeg|png|gif|webp|bmp|tiff)/i.test(f.content_type || "");
+    const thumb = !isImg ? null
+      : pub ? (f.folder_id ? `/thumb/pub/${f.folder_id}/${f.id}` : `/thumb/single/${f.id}`)
+      : `/thumb/${f.id}`;
+    const iconHtml = thumb
+      ? `<span slot="icon" class="thumb-slot"><mdui-icon name="description"></mdui-icon><img class="thumb" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" draggable="false" data-preview="${esc(pv)}" data-name="${esc(f.name)}" onerror="this.hidden=true"></span>`
+      : '<mdui-icon slot="icon" name="description"></mdui-icon>';
     return (
       `<mdui-list-item draggable="true" data-move="${esc(f.id)}"` +
       ` data-scope="${pub ? "public" : "private"}" data-from="${esc(f.folder_id || "")}"` +
       ` data-name="${esc(f.name)}" data-sort-name="${esc(String(f.name).toLowerCase())}"` +
       ` data-sort-size="${esc(String(f.bytes || 0))}" data-sort-time="${esc(String(f.ctime || 0))}">` +
-      '<mdui-icon slot="icon" name="description"></mdui-icon>' +
+      iconHtml +
       `<div><div class="fname">${esc(f.name)}</div>` +
       `<div class="fmeta">${esc(metaLine(f))}</div></div>` +
       `<mdui-button-icon slot="end-icon" icon="visibility" data-preview="${esc(pv)}"` +
@@ -881,6 +889,7 @@
   // ---- 預覽：影片/音訊用原生播放器（Range seeking 較穩），其餘 iframe ----
   const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|ogv|ts|mts|m2ts)$/i;
   const AUDIO_EXT = /\.(mp3|wav|flac|m4a|ogg|oga|opus)$/i;
+  const IMAGE_EXT = /\.(jpe?g|png|gif|webp|bmp|avif|svg|ico)$/i;
   function preview(url, name) {
     const dlg = document.createElement("mdui-dialog");
     dlg.setAttribute("headline", S.previewTitle + name);
@@ -890,12 +899,23 @@
       media = `<video controls playsinline preload="metadata" src="${esc(url)}" style="width:100%;max-height:60vh;background:#000;border-radius:8px"></video>`;
     } else if (AUDIO_EXT.test(path)) {
       media = `<audio controls preload="metadata" src="${esc(url)}" style="width:100%"></audio>`;
+    } else if (IMAGE_EXT.test(path)) {
+      // Native <img> (not an iframe): scales to the dialog, click toggles
+      // full resolution. SVG in an <img> cannot run script, so it is safe.
+      media = `<img class="preview-img" src="${esc(url)}" alt="${esc(name)}" style="width:100%;height:auto;max-height:70vh;object-fit:contain;border-radius:8px;cursor:zoom-in;background:rgba(127,127,127,.12)">`;
     } else {
       media = `<iframe src="${esc(url)}" style="width:100%;height:60vh;border:0;border-radius:8px" title="preview"></iframe>`;
     }
     dlg.innerHTML = `${media}
       <mdui-button slot="action" variant="text">${esc(S.close)}</mdui-button>`;
     document.body.appendChild(dlg);
+    const pimg = dlg.querySelector("img.preview-img");
+    if (pimg) pimg.addEventListener("click", () => {
+      const zoomed = pimg.dataset.zoom === "1";
+      pimg.dataset.zoom = zoomed ? "0" : "1";
+      pimg.style.maxHeight = zoomed ? "70vh" : "none";
+      pimg.style.cursor = zoomed ? "zoom-in" : "zoom-out";
+    });
     const stopMedia = () => {
       const el = dlg.querySelector("video, audio");
       if (el) { try { el.pause(); el.removeAttribute("src"); el.load(); } catch (e) { /* already gone */ } }

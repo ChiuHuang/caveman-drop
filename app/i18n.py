@@ -203,6 +203,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "login_pw": {ZH: "密碼", EN: "Password"},
     "login_btn": {ZH: "登入", EN: "Sign in"},
     "login_err": {ZH: "密碼錯誤，請再試一次。", EN: "Wrong password, try again."},
+    "login_throttled": {ZH: "登入嘗試次數過多，請稍後再試。", EN: "Too many login attempts, try again later."},
     # folder / share pages
     "folder_public": {ZH: "公開資料夾 · {n} 個檔案", EN: "Public folder · {n} files"},
     "folder_public_one": {ZH: "公開資料夾 · {n} 個檔案", EN: "Public folder · {n} file"},

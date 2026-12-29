@@ -15,6 +15,7 @@ import html
 import os
 
 from .i18n import EN, ZH, other, t
+from .thumbs import is_image_file
 
 _STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
@@ -335,6 +336,26 @@ def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str, copy_tar
     )
 
 
+def _icon_html(f: dict, thumb_url: str | None, preview_url: str) -> str:
+    """Row-leading icon slot: a lazy JPEG thumbnail (click opens the same
+    preview as the eye button) for raster images, else the generic file
+    icon. The <img> hides itself on error, revealing the icon behind it,
+    so corrupt/unsupported images degrade to the old look, not a broken
+    picture glyph."""
+    if thumb_url and is_image_file(f, f.get("name", "")):
+        return (
+            '<span slot="icon" class="thumb-slot">'
+            '<mdui-icon name="description"></mdui-icon>'
+            f'<img class="thumb" src="{html.escape(thumb_url)}" alt=""'
+            ' loading="lazy" decoding="async" draggable="false"'
+            f' data-preview="{html.escape(preview_url)}"'
+            f' data-name="{html.escape(f["name"])}"'
+            ' onerror="this.hidden=true">'
+            "</span>"
+        )
+    return '<mdui-icon slot="icon" name="description"></mdui-icon>'
+
+
 def file_rows(lang: str, files: list[dict], folder_id: str, base: str, show_delete: bool = False) -> str:
     """Public folder file list: preview + download + copy (one download path).
     `show_delete` (folder creator/admin) adds a scoped delete per row."""
@@ -354,8 +375,8 @@ def file_rows(lang: str, files: list[dict], folder_id: str, base: str, show_dele
         )
         rows.append(
             "<mdui-list-item>"
-            '<mdui-icon slot="icon" name="description"></mdui-icon>'
-            f'<div><div class="fname">{html.escape(f["name"])}</div>'
+            + _icon_html(f, f"{base}/thumb/pub/{folder_id}/{f['id']}", preview)
+            + f'<div><div class="fname">{html.escape(f["name"])}</div>'
             f'<div class="fmeta">{_meta_line(f, lang)}</div></div>'
             + _row_buttons(lang, f, copy_target, preview, t(lang, "btn_copy_link"))
             + delete_btn
@@ -394,6 +415,16 @@ def private_file_rows(
     for f in files:
         dl = f.get("dl") or f"{base}/dl/{f['id']}"
         pv = f"{base}/view/{f['id']}" if scope == "private" else f"{dl}?preview=1"
+        if scope == "private":
+            thumb_url = f"{base}/thumb/{f['id']}"
+        elif scope == "public":
+            thumb_url = (
+                f"{base}/thumb/pub/{f['folder_id']}/{f['id']}"
+                if f.get("folder_id")
+                else f"{base}/thumb/single/{f['id']}"
+            )
+        else:
+            thumb_url = None
         del_url = f.get("delete_url") or (base + "/del/" + f["id"])
         post = ' data-delete-post="1"' if f.get("delete_post") else ""
         rename = (
@@ -411,8 +442,8 @@ def private_file_rows(
             f' data-sort-size="{int(f.get("bytes", f.get("size", 0)))}"'
             f' data-sort-time="{float(f.get("ctime", 0))}"'
             ">"
-            '<mdui-icon slot="icon" name="description"></mdui-icon>'
-            f'<div><div class="fname">{html.escape(f["name"])}</div>'
+            + _icon_html(f, thumb_url, pv)
+            + f'<div><div class="fname">{html.escape(f["name"])}</div>'
             f'<div class="fmeta">{_meta_line(f, lang)}</div></div>'
             + _row_buttons(
                 lang,
@@ -452,8 +483,8 @@ def share_file_rows(lang: str, files: list[dict], token: str, base: str) -> str:
         dl = f"{base}/dl/sh/{token}/{f['id']}"
         rows.append(
             "<mdui-list-item>"
-            '<mdui-icon slot="icon" name="description"></mdui-icon>'
-            f'<div><div class="fname">{html.escape(f["name"])}</div>'
+            + _icon_html(f, f"{base}/thumb/sh/{token}/{f['id']}", f"{dl}?preview=1")
+            + f'<div><div class="fname">{html.escape(f["name"])}</div>'
             f'<div class="fmeta">{_meta_line(f, lang)}</div></div>'
             + _row_buttons(lang, f, dl, f"{dl}?preview=1", t(lang, "btn_copy_link"))
             + "</mdui-list-item>"

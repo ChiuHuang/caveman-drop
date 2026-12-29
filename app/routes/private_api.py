@@ -73,6 +73,7 @@ from ..storage import (
 from ..i18n import lang_for, t
 from ..ui import drive_panel, fmt_size, page, share_file_rows, thread_panel
 from ..auth import authed, query_auth_ok
+from ..thumbs import thumbnail_path
 from ..urls import base_url
 from urllib.parse import quote
 
@@ -490,6 +491,28 @@ async def share_download(request: Request, token: str, file_id: str, preview: bo
     path = payload_path(file_id, settings.upload_dir, meta.get("ext", ""))
     ctype = meta.get("content_type") or _mime.guess_type(meta["filename"])[0] if preview else None
     return stream_download(request, path, meta["filename"], inline=preview, content_type=ctype, count_dir=settings.upload_dir, count_id=file_id)
+
+
+@router.get("/thumb/sh/{token}/{file_id}")
+@router.head("/thumb/sh/{token}/{file_id}")
+def share_thumb(request: Request, token: str, file_id: str):
+    """Thumbnail inside a shared folder: same token/mode gate as /dl/sh/."""
+    share = get_share(token)
+    if not share:
+        raise HTTPException(404)
+    if share.get("mode") not in ("view", "both"):
+        raise HTTPException(403, "This link is upload-only")
+    meta = entry_meta(settings.upload_dir, file_id)
+    if meta is None or meta.get("folder") != share["folder_id"]:
+        raise HTTPException(404)
+    thumb = thumbnail_path(file_id, payload_path(file_id, settings.upload_dir, meta.get("ext", "")))
+    if thumb is None:
+        raise HTTPException(404, "No thumbnail for this file")
+    return FileResponse(
+        thumb,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=3600", "X-Robots-Tag": "noindex"},
+    )
 
 
 @router.get("/s/{token}")
@@ -929,6 +952,28 @@ async def view_file(request: Request, file_id: str):
         request, path, meta["filename"], inline=True,
         content_type=meta.get("content_type"),
         count_dir=settings.upload_dir, count_id=file_id,
+    )
+
+
+@router.get("/thumb/{file_id}")
+@router.head("/thumb/{file_id}")
+def private_thumb(request: Request, file_id: str):
+    """JPEG thumbnail for the drive grid. Requires a signed-in session
+    (stricter than /dl/, whose sha256 id is itself the capability): a
+    thumbnail leaks what a private file looks like, so it stays behind
+    the same auth as the listing that embeds it."""
+    if not authed(request):
+        raise HTTPException(401, "Login required")
+    meta = entry_meta(settings.upload_dir, file_id)
+    if meta is None:
+        raise HTTPException(404)
+    thumb = thumbnail_path(file_id, payload_path(file_id, settings.upload_dir, meta.get("ext", "")))
+    if thumb is None:
+        raise HTTPException(404, "No thumbnail for this file")
+    return FileResponse(
+        thumb,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=3600", "X-Robots-Tag": "noindex"},
     )
 
 

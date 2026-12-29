@@ -299,6 +299,16 @@ def download_gate(
     return False
 
 
+def download_capped(request: Request, dirname: str, meta: dict[str, Any], folder_id: str | None = None) -> bool:
+    """Read-only twin of download_gate's cap check, for thumbnails: True
+    when this request would hit the download limit. Never increments, so
+    serving previews cannot burn (or dodge) the counter."""
+    if _download_exempt(request, dirname, meta, folder_id):
+        return False
+    cap = effective_download_limit(folder_id)
+    return cap > 0 and int(meta.get("downloads") or 0) >= cap
+
+
 def download_analytics(limit_top: int = 50) -> dict[str, Any]:
     """All download-policy data for the stats page: policy, totals, the
     most-downloaded public files, and per-folder aggregates. Exempt
