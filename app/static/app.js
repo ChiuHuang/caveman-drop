@@ -61,6 +61,8 @@
       trashed: "已移到垃圾桶", restored: "已還原", purged: "已永久刪除",
       trashEmptied: "垃圾桶已清空", trashFail: "垃圾桶操作失敗",
       moveFolderFail: "移動資料夾失敗",
+      emptyTitle: "將檔案拖曳到這裡，", emptyHint: "或使用下方按鈕選擇檔案。",
+      upBtn: "上傳", upDirBtn: "上傳資料夾",
     },
     en: {
       copied: "Link copied", copyFail: "Copy failed", needFile: "Pick a file first",
@@ -103,6 +105,8 @@
       trashed: "Moved to trash", restored: "Restored", purged: "Deleted forever",
       trashEmptied: "Trash emptied", trashFail: "Trash action failed",
       moveFolderFail: "Could not move folder",
+      emptyTitle: "Drag files here to get started", emptyHint: "or use the buttons below to pick files.",
+      upBtn: "Upload", upDirBtn: "Upload folder",
     },
   };
   const S = T[LANG === "zh-TW" ? "zh" : "en"];
@@ -315,6 +319,22 @@
     );
   }
 
+  // Drive-style empty state (mirrors ui.py _empty_state_html) for lists
+  // emptied client-side. Buttons use the delegated [data-empty-upload].
+  function emptyStateHtml(withActions) {
+    const acts = withActions
+      ? `<div class="empty-actions">`
+        + `<mdui-button icon="cloud_upload" data-empty-upload="file">${esc(S.upBtn)}</mdui-button>`
+        + `<mdui-button variant="outlined" icon="drive_folder_upload" data-empty-upload="dir">${esc(S.upDirBtn)}</mdui-button>`
+        + `</div>`
+      : "";
+    return `<div class="empty-state" data-empty-state>`
+      + `<mdui-icon class="empty-icon" name="folder_open"></mdui-icon>`
+      + `<div class="empty-title">${esc(S.emptyTitle)}</div>`
+      + `<div class="empty-hint">${esc(S.emptyHint)}</div>`
+      + acts + `</div>`;
+  }
+
   // 目前看得到的那張列表卡（公開資料夾頁、雲端分頁都各自一張）
   function visibleCard() {
     const cards = Array.from(document.querySelectorAll(".card-pad")).filter((c) => c.offsetParent !== null);
@@ -324,7 +344,7 @@
     if (!card) return null;
     let list = card.querySelector("mdui-list.file-list");
     if (list) return list;
-    const empty = card.querySelector("mdui-card.empty");
+    const empty = card.querySelector("mdui-card.empty, [data-empty-state]");
     if (empty) empty.remove();
     list = document.createElement("mdui-list");
     list.className = "file-list";
@@ -367,11 +387,9 @@
     updateHeadCount(card, -1);
     if (list && !list.children.length) {
       list.remove();
-      const mark = document.createElement("mdui-card");
-      mark.setAttribute("variant", "filled");
-      mark.className = "empty";
-      mark.textContent = S.emptyFiles;
-      card.appendChild(mark);
+      const mark = document.createElement("div");
+      mark.innerHTML = emptyStateHtml(true);
+      card.appendChild(mark.firstElementChild);
     }
   }
 
@@ -1563,11 +1581,10 @@
         const visibleFolders = Array.from(list.querySelectorAll("mdui-list-item.frow")).some((r) => !r.hidden);
         if (reset && !data.total && !visibleFolders) {
           if (!empty) {
-            empty = document.createElement("mdui-card");
-            empty.setAttribute("variant", "filled");
-            empty.className = "empty";
+            const holder = document.createElement("div");
+            holder.innerHTML = emptyStateHtml(true);
+            empty = holder.firstElementChild;
             empty.setAttribute("data-drive-empty", "");
-            empty.textContent = S.emptyFiles;
             list.insertAdjacentElement("afterend", empty);
           }
           empty.hidden = false;
@@ -1661,6 +1678,16 @@
     // Trash actions + cancel-all-queued (delegated; rows are server-rendered)
     document.addEventListener("click", async (ev) => {
       const hit = (sel) => (ev.target && ev.target.closest ? ev.target.closest(sel) : null);
+      const emptyUp = hit("[data-empty-upload]");
+      if (emptyUp) {
+        const kind = emptyUp.getAttribute("data-empty-upload");
+        const forms = Array.from(document.querySelectorAll("form[data-chunked]"))
+          .filter((f) => f.offsetParent !== null);
+        const form = forms.find((f) => !f.hasAttribute("data-public")) || forms[0];
+        const input = form && form.querySelector(kind === "dir" ? 'input[name="dir_files"]' : 'input[name="file"]');
+        if (input) input.click();
+        return;
+      }
       const cancelAll = hit("[data-tp-cancel]");
       if (cancelAll) {
         const form = cancelAll.closest("form[data-chunked]");
@@ -1989,11 +2016,9 @@
             updateHeadCount(card, -1);
             if (list && !list.children.length) {
               list.remove();
-              const mark = document.createElement("mdui-card");
-              mark.setAttribute("variant", "filled");
-              mark.className = "empty";
-              mark.textContent = S.emptyFiles;
-              card.appendChild(mark);
+              const mark = document.createElement("div");
+              mark.innerHTML = emptyStateHtml(true);
+              card.appendChild(mark.firstElementChild);
             }
           }
           window.toast(isPub ? S.deleted : S.trashed);

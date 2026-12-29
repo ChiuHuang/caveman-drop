@@ -93,6 +93,13 @@ body, input, button, textarea, select {
 .dl-limit-form input[type="number"] { width: 6.5em; max-width: 100%; padding: 4px 6px; font: inherit; font-size: .85rem; }
 .dl-limit-form button { padding: 4px 10px; font: inherit; font-size: .85rem; cursor: pointer; }
 .empty { padding: 20px; text-align: center; opacity: .8; }
+/* Drive-style empty state: centered illustration-scale icon + headline +
+   hint + actions, filling the card instead of a one-line pill. */
+.empty-state { text-align: center; padding: 54px 20px 60px; border: 2px dashed rgba(127,127,127,.35); border-radius: 16px; margin: 10px 0 6px; }
+.empty-state .empty-icon { font-size: 84px; opacity: .5; color: rgb(var(--mdui-color-primary)); }
+.empty-state .empty-title { font-size: 1.3rem; font-weight: 600; margin-top: 16px; }
+.empty-state .empty-hint { opacity: .65; margin-top: 8px; font-size: .95rem; }
+.empty-state .empty-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 24px; }
 .form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
 form[data-chunked] input[type="file"] { flex: 1 1 240px; min-width: 170px; max-width: 100%; }
 form[data-chunked] .form-row > mdui-button { flex: 0 0 auto; }

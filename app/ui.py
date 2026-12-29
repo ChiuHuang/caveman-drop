@@ -386,11 +386,36 @@ def _icon_html(f: dict, thumb_url: str | None, preview_url: str, page_url: str |
     return '<mdui-icon slot="icon" name="description"></mdui-icon>'
 
 
+def _empty_state_html(lang: str, scope: str = "private", parent: str = "", actions: bool = True) -> str:
+    """Drive-style empty state: big centered icon, drag-here headline and
+    upload actions, instead of a one-line 'no files yet' pill. Private
+    actions reuse the drive toolbar handlers; public ones go through the
+    delegated [data-empty-upload] handler in app.js."""
+    if scope == "private":
+        actions = (
+            f'<mdui-button icon="cloud_upload" data-drive-upload>{html.escape(t(lang, "btn_upload"))}</mdui-button>'
+            f'<mdui-button variant="outlined" icon="drive_folder_upload" data-drive-dir>{html.escape(t(lang, "btn_folder_upload"))}</mdui-button>'
+            f'<mdui-button variant="outlined" icon="create_new_folder" data-new-folder data-parent="{html.escape(parent)}">{html.escape(t(lang, "drive_new_folder"))}</mdui-button>'
+        )
+    else:
+        actions = (
+            f'<mdui-button icon="cloud_upload" data-empty-upload="file">{html.escape(t(lang, "btn_upload"))}</mdui-button>'
+            f'<mdui-button variant="outlined" icon="drive_folder_upload" data-empty-upload="dir">{html.escape(t(lang, "btn_folder_upload"))}</mdui-button>'
+        )
+    actions_html = f'<div class="empty-actions">{actions}</div>' if actions else ""
+    return f"""<div class="empty-state" data-empty-state>
+      <mdui-icon class="empty-icon" name="folder_open"></mdui-icon>
+      <div class="empty-title">{html.escape(t(lang, "empty_title"))}</div>
+      <div class="empty-hint">{html.escape(t(lang, "empty_hint"))}</div>
+      {actions_html}
+    </div>"""
+
+
 def file_rows(lang: str, files: list[dict], folder_id: str, base: str, show_delete: bool = False) -> str:
     """Public folder file list: preview + download + copy (one download path).
     `show_delete` (folder creator/admin) adds a scoped delete per row."""
     if not files:
-        return f'<mdui-card variant="filled" class="empty">{html.escape(t(lang, "empty_folder"))}</mdui-card>'
+        return _empty_state_html(lang, "public")
     rows = []
     for f in files:
         dl = f.get("download_url") or f"{base}/dl/pub/{folder_id}/{f['id']}"
@@ -441,7 +466,7 @@ def private_file_rows(
     if not files:
         if not wrap:
             return ""
-        return f'<mdui-card variant="filled" class="empty">{html.escape(t(lang, "empty_files"))}</mdui-card>'
+        return _empty_state_html(lang, scope if scope in ("private", "public") else "private")
     rows = []
     for f in files:
         dl = f.get("dl") or f"{base}/dl/{f['id']}"
@@ -517,7 +542,7 @@ def sort_bar(lang: str, scope: str = "") -> str:
 def share_file_rows(lang: str, files: list[dict], token: str, base: str) -> str:
     """Shared folder rows: preview + download + copy, no delete."""
     if not files:
-        return f'<mdui-card variant="filled" class="empty">{html.escape(t(lang, "empty_folder"))}</mdui-card>'
+        return _empty_state_html(lang, "public", actions=False)
     rows = []
     for f in files:
         dl = f"{base}/dl/sh/{token}/{f['id']}"
@@ -741,7 +766,7 @@ def drive_panel(
         """First lazy page of files (folders always fully rendered — they are
         few); the rest loads via /api/drive/list as the user scrolls."""
         if not folder_rows_html and not all_files:
-            return f'<mdui-card variant="filled" class="empty">{html.escape(t(lang, "empty_files"))}</mdui-card>'
+            return _empty_state_html(lang, scope, folder)
         first = all_files[:DRIVE_PAGE_SIZE]
         rows = folder_rows_html + private_file_rows(
             lang, first, base, scope=scope, wrap=False
