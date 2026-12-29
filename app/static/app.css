@@ -36,6 +36,10 @@ body, input, button, textarea, select {
 }
 
 .page { max-width: 960px; margin: 0 auto; padding: 16px 16px 48px; }
+/* Signed-in drive: full-width main area like Google Drive (no narrow
+   centered column, no card container around the listing). */
+.page:has([data-drive]) { max-width: none; padding-left: 28px; padding-right: 28px; }
+.drive-flat { padding: 6px 2px; }
 .hero {
   display: block; padding: clamp(20px, 4vw, 40px); margin-bottom: 16px;
   background: rgb(var(--mdui-color-primary-container));
@@ -99,6 +103,9 @@ body, input, button, textarea, select {
 .empty-state .empty-icon { font-size: 72px; opacity: .55; color: rgb(var(--mdui-color-primary)); }
 .empty-state .empty-title { font-size: 1.25rem; font-weight: 500; margin-top: 14px; }
 .empty-state .empty-hint { opacity: .65; margin-top: 6px; font-size: .95rem; }
+/* In the drive the empty state owns the rest of the page: center the
+   icon+text in the remaining viewport height, full width (not boxed). */
+.drive .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: min(54vh, 460px); padding: 24px 16px; }
 .form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
 form[data-chunked] input[type="file"] { flex: 1 1 240px; min-width: 170px; max-width: 100%; }
 form[data-chunked] .form-row > mdui-button { flex: 0 0 auto; }

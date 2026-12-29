@@ -777,22 +777,22 @@ def drive_panel(
 
     drive = f"""
           {_private_upload_form(lang, current)}
-          <mdui-card variant="outlined" class="card-pad"
+          <div class="card-pad drive-flat"
             {_drop_attrs("private", current, cur_name or t(lang, "drive_title"))}>
             {_drive_head(lang, current, cur_name, len(folder_rows) + len(shown), folders=folders, storage_text=storage_text)}
             {sort_bar(lang, "private")}
             {drive_listing("private", current, shown, "".join(folder_rows))}
-          </mdui-card>"""
+          </div>"""
     if solo:
         return f'<div class="drive" data-drive data-solo>{drive}</div>'
     public_tab = f"""
         <div data-tabpanel="public" hidden>
           {public_upload_form(lang=lang)}
-          <mdui-card variant="outlined" class="card-pad">
+          <div class="card-pad drive-flat">
             {_drive_head(lang, "", t(lang, "tab_public_short"), len(public_folders) + n_pub, tools=False)}
             {sort_bar(lang, "public")}
             {drive_listing("public", "", public, prows)}
-          </mdui-card>
+          </div>
         </div>"""
     tabs = f"""
         <mdui-tabs value="drive" data-tabs>
