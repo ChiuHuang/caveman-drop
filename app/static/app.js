@@ -216,7 +216,7 @@
     const copyTarget = f.short_url || dl;
     const copyLabel = f.short_url ? S.copyLink : S.directLink;
     const delUrl = pub ? `/delpub/${f.id}?folder=${encodeURIComponent(f.folder_id || "")}` : `/del/${f.id}`;
-    const isImg = /\.(jpe?g|png|gif|webp|bmp|tiff?)$/i.test(f.name || "")
+    const isImg = /\.(jpe?g|png|gif|webp|bmp|psd|tiff?)$/i.test(f.name || "")
       || /^image\/(jpeg|png|gif|webp|bmp|tiff)/i.test(f.content_type || "");
     const thumb = !isImg ? null
       : pub ? (f.folder_id ? `/thumb/pub/${f.folder_id}/${f.id}` : `/thumb/single/${f.id}`)
@@ -891,7 +891,9 @@
   // ---- 預覽：影片/音訊用原生播放器（Range seeking 較穩），其餘 iframe ----
   const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|ogv|ts|mts|m2ts)$/i;
   const AUDIO_EXT = /\.(mp3|wav|flac|m4a|ogg|oga|opus)$/i;
-  const IMAGE_EXT = /\.(jpe?g|png|gif|webp|bmp|avif|svg|ico)$/i;
+  // psd/tiff included: ?preview=1 for those returns a JPEG composite
+  // server-side, so an <img> renders it instead of downloading the original.
+  const IMAGE_EXT = /\.(jpe?g|png|gif|webp|bmp|avif|svg|ico|psd|tiff?)$/i;
   function preview(url, name) {
     const dlg = document.createElement("mdui-dialog");
     dlg.setAttribute("headline", S.previewTitle + name);

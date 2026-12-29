@@ -28,6 +28,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .config import settings
+from .thumbs import preview_jpeg_path
 
 PUBLIC_ID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
 HASH_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -1566,6 +1567,29 @@ def stream_download(
         stat_result = os.stat(path)
     except (FileNotFoundError, NotADirectoryError):
         raise HTTPException(404)
+    # Browsers cannot render PSD/TIFF inline — Chrome downloads them even
+    # with Content-Disposition: inline, so the preview button appeared to
+    # just download the file. For previews only, serve the Pillow JPEG
+    # composite (cached, larger than the grid thumbnail); downloads
+    # without ?preview=1 are untouched. Undecodable files fall through
+    # to the original bytes. Like thumbnails, this serve is uncounted.
+    if inline and count_id:
+        jpeg = preview_jpeg_path(count_id, path, fname)
+        if jpeg:
+            disp_name = os.path.splitext(fname)[0] + ".jpg"
+            jheaders = {
+                "Cache-Control": (
+                    "public, max-age=31536000, immutable" if cache else "private, max-age=3600"
+                ),
+                "X-Robots-Tag": "noindex",
+            }
+            if disp_name.isascii():
+                jheaders["Content-Disposition"] = f'inline; filename="{disp_name.replace(chr(34), "")}"'
+            else:
+                from urllib.parse import quote as _q
+
+                jheaders["Content-Disposition"] = f"inline; filename*=UTF-8''{_q(disp_name)}"
+            return FileResponse(jpeg, media_type="image/jpeg", headers=jheaders)
     headers = {}
     if cache:
         headers["Cache-Control"] = "public, max-age=31536000, immutable"

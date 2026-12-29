@@ -101,6 +101,9 @@ class Settings:
     # (see app/thumbs.py). Pure cache: safe to delete, regenerated on demand.
     thumb_dir: str = field(default_factory=lambda: os.getenv("THUMB_DIR", "thumbs"))
     thumb_width: int = field(default_factory=lambda: _int("THUMB_WIDTH", 480))
+    # Larger JPEG served for PSD/TIFF previews (browsers cannot render the
+    # originals inline, so the Pillow composite is served instead).
+    preview_width: int = field(default_factory=lambda: _int("PREVIEW_WIDTH", 1600))
     max_file_size: int = field(
         default_factory=lambda: _int("MAX_FILE_SIZE_GB", 5) * 1024**3
     )

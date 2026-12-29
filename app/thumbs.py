@@ -24,7 +24,12 @@ from .config import settings
 
 # Extensions the UI offers a thumbnail for. SVG is deliberately absent:
 # Pillow cannot rasterise it, and browsers render it fine at full size.
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".psd"}
+
+# Raster formats browsers cannot render inline (Chrome/Firefox download
+# them even with Content-Disposition: inline). Previews of these serve
+# the Pillow composite JPEG instead of the original bytes.
+PREVIEW_CONVERT_EXTS = {".psd", ".tif", ".tiff"}
 
 _MAX_PIXELS = 40_000_000  # skip decode bombs instead of eating the RAM
 Image.MAX_IMAGE_PIXELS = _MAX_PIXELS
@@ -33,12 +38,12 @@ _lock = threading.Lock()
 _SAFE_ID = re.compile(r"[^A-Za-z0-9._-]")
 
 
-def thumbnail_path(file_id: str, src: str) -> str | None:
+def thumbnail_path(file_id: str, src: str, width: int | None = None) -> str | None:
     """Path of the cached JPEG thumbnail for the blob at ``src``, rendered
     on first use. None when ``src`` is not a decodable/safe image."""
     if not file_id or not src or not os.path.exists(src):
         return None
-    width = settings.thumb_width or 480
+    width = width or settings.thumb_width or 480
     safe_id = _SAFE_ID.sub("_", file_id)
     dest = os.path.join(settings.thumb_dir, f"{safe_id}-{width}.jpg")
     if os.path.exists(dest):
@@ -74,6 +79,17 @@ def thumbnail_path(file_id: str, src: str) -> str | None:
                 pass
             return None
     return dest if os.path.exists(dest) else None
+
+
+def preview_jpeg_path(file_id: str, src: str, fname: str = "") -> str | None:
+    """Larger JPEG composite for inline previews of PSD/TIFF files (see
+    PREVIEW_CONVERT_EXTS), cached next to the thumbnails at preview width.
+    None for other formats or when Pillow cannot decode the file — the
+    caller then serves the original bytes exactly as before."""
+    ext = os.path.splitext(fname or src or "")[1].lower()
+    if ext not in PREVIEW_CONVERT_EXTS:
+        return None
+    return thumbnail_path(file_id, src, width=settings.preview_width or 1600)
 
 
 def is_image_file(meta: dict, name: str = "") -> bool:

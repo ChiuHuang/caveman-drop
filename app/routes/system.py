@@ -437,6 +437,10 @@ GET {base}/thumb/sh/{{token}}/{{file_id}}        (shared folder link)
 480px JPEG preview (THUMB_WIDTH), generated once per file and cached by its
 sha256 id. Same access rules as the matching download, but thumbnails never
 count against the folder download limit. Non-image/corrupt files return 404.
+PSD/TIFF previews (`?preview=1`, `/view/`) are served as a 1600px JPEG
+composite (`PREVIEW_WIDTH`) instead of the original bytes, since browsers
+cannot render those formats inline and would download them instead;
+downloads without preview still return the original file.
 
 ## Download a whole folder as .zip
 GET {base}/zip/f/{{folder_id}}          (public folder)
