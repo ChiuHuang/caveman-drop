@@ -165,7 +165,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "empty_folder": {ZH: "這個資料夾還沒有檔案。", EN: "This folder is empty."},
     "empty_files": {ZH: "還沒有檔案。", EN: "No files yet."},
     "empty_title": {ZH: "將檔案拖曳到這裡，", EN: "Drag files here to get started"},
-    "empty_hint": {ZH: "或使用下方按鈕選擇檔案。", EN: "or use the buttons below to pick files."},
+    "empty_hint": {ZH: "或使用上方「上傳」按鈕。", EN: "or use the Upload button above."},
     "private_h1": {ZH: "私人模式", EN: "Private mode"},
     "private_logged_in": {ZH: "已登入", EN: "Signed in"},
     "tab_public": {ZH: "公開（{n}）", EN: "Public ({n})"},

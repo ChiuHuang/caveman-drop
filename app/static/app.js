@@ -61,7 +61,7 @@
       trashed: "已移到垃圾桶", restored: "已還原", purged: "已永久刪除",
       trashEmptied: "垃圾桶已清空", trashFail: "垃圾桶操作失敗",
       moveFolderFail: "移動資料夾失敗",
-      emptyTitle: "將檔案拖曳到這裡，", emptyHint: "或使用下方按鈕選擇檔案。",
+      emptyTitle: "將檔案拖曳到這裡，", emptyHint: "或使用上方「上傳」按鈕。",
       upBtn: "上傳", upDirBtn: "上傳資料夾",
     },
     en: {
@@ -105,7 +105,7 @@
       trashed: "Moved to trash", restored: "Restored", purged: "Deleted forever",
       trashEmptied: "Trash emptied", trashFail: "Trash action failed",
       moveFolderFail: "Could not move folder",
-      emptyTitle: "Drag files here to get started", emptyHint: "or use the buttons below to pick files.",
+      emptyTitle: "Drag files here to get started", emptyHint: "or use the Upload button above.",
       upBtn: "Upload", upDirBtn: "Upload folder",
     },
   };
@@ -322,17 +322,14 @@
   // Drive-style empty state (mirrors ui.py _empty_state_html) for lists
   // emptied client-side. Buttons use the delegated [data-empty-upload].
   function emptyStateHtml(withActions) {
-    const acts = withActions
-      ? `<div class="empty-actions">`
-        + `<mdui-button icon="cloud_upload" data-empty-upload="file">${esc(S.upBtn)}</mdui-button>`
-        + `<mdui-button variant="outlined" icon="drive_folder_upload" data-empty-upload="dir">${esc(S.upDirBtn)}</mdui-button>`
-        + `</div>`
-      : "";
+    // No button row (Drive reference layout): the toolbar upload buttons
+    // are the way in; the hint points at them.
+    void withActions;
     return `<div class="empty-state" data-empty-state>`
       + `<mdui-icon class="empty-icon" name="folder_open"></mdui-icon>`
       + `<div class="empty-title">${esc(S.emptyTitle)}</div>`
       + `<div class="empty-hint">${esc(S.emptyHint)}</div>`
-      + acts + `</div>`;
+      + `</div>`;
   }
 
   // 目前看得到的那張列表卡（公開資料夾頁、雲端分頁都各自一張）

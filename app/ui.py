@@ -387,27 +387,17 @@ def _icon_html(f: dict, thumb_url: str | None, preview_url: str, page_url: str |
 
 
 def _empty_state_html(lang: str, scope: str = "private", parent: str = "", actions: bool = True) -> str:
-    """Drive-style empty state: big centered icon, drag-here headline and
-    upload actions, instead of a one-line 'no files yet' pill. Private
-    actions reuse the drive toolbar handlers; public ones go through the
-    delegated [data-empty-upload] handler in app.js."""
-    if scope == "private":
-        actions = (
-            f'<mdui-button icon="cloud_upload" data-drive-upload>{html.escape(t(lang, "btn_upload"))}</mdui-button>'
-            f'<mdui-button variant="outlined" icon="drive_folder_upload" data-drive-dir>{html.escape(t(lang, "btn_folder_upload"))}</mdui-button>'
-            f'<mdui-button variant="outlined" icon="create_new_folder" data-new-folder data-parent="{html.escape(parent)}">{html.escape(t(lang, "drive_new_folder"))}</mdui-button>'
-        )
-    else:
-        actions = (
-            f'<mdui-button icon="cloud_upload" data-empty-upload="file">{html.escape(t(lang, "btn_upload"))}</mdui-button>'
-            f'<mdui-button variant="outlined" icon="drive_folder_upload" data-empty-upload="dir">{html.escape(t(lang, "btn_folder_upload"))}</mdui-button>'
-        )
-    actions_html = f'<div class="empty-actions">{actions}</div>' if actions else ""
+    """Drive-style empty state, following the Drive reference layout: a
+    centered icon with a drag-here headline and an upload hint — no
+    bordered panel and no button row (the toolbar already has upload).
+    `actions=False` (view-only share links) drops the upload hint."""
+    hint = (
+        f'<div class="empty-hint">{html.escape(t(lang, "empty_hint"))}</div>' if actions else ""
+    )
     return f"""<div class="empty-state" data-empty-state>
       <mdui-icon class="empty-icon" name="folder_open"></mdui-icon>
       <div class="empty-title">{html.escape(t(lang, "empty_title"))}</div>
-      <div class="empty-hint">{html.escape(t(lang, "empty_hint"))}</div>
-      {actions_html}
+      {hint}
     </div>"""
 
 
