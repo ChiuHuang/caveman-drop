@@ -364,6 +364,23 @@ the folder's default share mode. POST /api/folders/{{id}}/share (optional
 and download, upload links only accept files, both do everything. Requires a
 signed-in session.
 
+Private folders nest: POST /api/folders accepts an optional `parent` folder id,
+and POST {{base}}/api/folders/move (JSON: `folder_id`, `parent`, "" = top level)
+re-parents a folder (cycles are rejected). Deleting a private file/folder now
+moves it to the trash ({{base}}/?trash=1); POST /api/trash/restore and
+POST /api/trash/purge (JSON: `file_id` or `folder_id`) and POST /api/trash/empty
+undo or permanently delete. The drive pages files lazily:
+GET {{base}}/api/drive/list?scope=private|public&folder=<id>&offset=<n>&q=<text>&sort_by=time|size|name&sort_dir=asc|desc
+returns one HTML row page (used by the drive's scroll/search/sort).
+
+## Preview pages
+GET {{base}}/preview/{{file_id}}                  (private, signed-in)
+GET {{base}}/preview/pub/{{folder_id}}/{{file_id}} (public folder)
+GET {{base}}/preview/single/{{file_id}}            (folderless public file)
+GET {{base}}/preview/sh/{{token}}/{{file_id}}      (shared folder link)
+Full-page dark viewer with prev/next inside the same folder (arrow keys too);
+media is served inline (`?preview=1` semantics), downloads stay on /dl/...
+
 ## Chunked upload (browsers + scripts)
 POST {base}/api/public/chunk (multipart: `file_chunk`, `upload_id` (uuid),
 `index` (0-based), `filename`) — send parts in parallel, then
@@ -373,7 +390,10 @@ Returns the same payload as the single-POST upload. The browser starts with
 16 parts in flight and adapts the count from the throughput of the first few
 parts (byte-level upload progress, not latency), so slow links go to 32/64/128.
 Scripts that want a recommendation can POST {base}/api/public/probe, optionally
-with an `ms` field carrying their own measured duration.
+with an `ms` field carrying their own measured duration. To cancel an upload
+and discard its staged chunks: POST {{base}}/api/public/upload/abort (public/
+share) or POST {{base}}/api/upload/abort (private, signed-in), JSON
+{{"upload_id": "<id>"}} — stored blobs are content-addressed and never touched.
 
 Resuming / dedupe without phone-side hashing: the browser sends chunks
 immediately (never loading the file whole into memory, which crashed iOS

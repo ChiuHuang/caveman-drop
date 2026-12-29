@@ -27,11 +27,11 @@ from ..storage import (
     check_rate_limit,
     chunk_dir,
     clean_name,
+    discard_chunk_dir,
     client_ip,
     create_private_folder,
     create_share,
     delete_file_entry,
-    delete_private_folder,
     delete_public_folder,
     effective_download_limit,
     entry_meta,
@@ -41,9 +41,17 @@ from ..storage import (
     get_share,
     get_shares,
     listdir_safe,
+    folder_is_within,
+    list_trash,
     move_entry,
+    move_private_folder,
     payload_path,
     private_files,
+    purge_private_folder,
+    restore_file_entry,
+    restore_private_folder,
+    trash_file_entry,
+    trash_private_folder,
     private_links_for,
     probe_check,
     public_files,
@@ -120,11 +128,26 @@ class ShareChunkCheckPayload(ChunkCheckPayload):
 class MkdirPayload(BaseModel):
     name: str = ""
     perm: str = "both"   # default share-link mode: view / upload / both
+    parent: str = ""     # folder to create inside ("" = top level)
 
 
 class RenamePayload(BaseModel):
     folder_id: str
     name: str = ""
+
+
+class FolderMovePayload(BaseModel):
+    folder_id: str
+    parent: str = ""     # new parent folder ("" = top level)
+
+
+class TrashPayload(BaseModel):
+    file_id: str = ""
+    folder_id: str = ""
+
+
+class AbortPayload(BaseModel):
+    upload_id: str
 
 
 class PermPayload(BaseModel):
@@ -277,6 +300,7 @@ async def create_folder(request: Request, payload: MkdirPayload):
         payload.name,
         t(lang_for(request), "unnamed_folder"),
         perm=payload.perm if payload.perm in ("view", "upload", "both") else "both",
+        parent=payload.parent or "",
     )
     return {"success": True, "folder_id": fid, "name": meta["name"], "perm": meta["perm"]}
 
@@ -298,6 +322,14 @@ async def rename_folder(request: Request, payload: RenamePayload):
         payload.folder_id, payload.name, t(lang_for(request), "unnamed_folder")
     )
     return {"success": True, "folder_id": payload.folder_id, "name": name}
+
+
+@router.post("/api/folders/move")
+async def move_folder(request: Request, payload: FolderMovePayload):
+    """Drag and drop: move a private folder into another folder (or top level)."""
+    _need_admin(request)
+    meta = move_private_folder(payload.folder_id, payload.parent or "")
+    return {"success": True, "folder_id": payload.folder_id, "parent": payload.parent or "", "name": meta.get("name", "")}
 
 
 @router.post("/api/public/folder/rename")
@@ -374,6 +406,7 @@ async def list_folders(request: Request):
                 "name": m.get("name", ""),
                 "ctime": m.get("ctime", 0),
                 "perm": m.get("perm", "both"),
+                "parent": m.get("parent", ""),
                 "count": counts.get(fid, 0),
                 "shares": [
                     {"token": t, "mode": s["mode"], "url": f"{base}/s/{t}"}
@@ -388,15 +421,17 @@ async def list_folders(request: Request):
 
 @router.api_route("/deldir/{folder_id}", methods=["GET", "POST"])
 async def delete_folder(request: Request, folder_id: str):
-    """Delete a private folder. POST lets the drive stay on the folder it is showing."""
+    """Trash a private folder (with its subfolders and files). POST lets the
+    drive stay on the folder it is showing. Restore/permanent-delete live
+    in the trash (/api/trash/*)."""
     if not authed(request):
         if wants_html(request):
             return RedirectResponse(url="/login", status_code=303)
         return JSONResponse(status_code=401, content={"error": "unauthorized"})
-    n = delete_private_folder(folder_id)
+    n_files, n_folders = trash_private_folder(folder_id)
     if wants_html(request):
         return RedirectResponse(url="/", status_code=303)
-    return {"success": True, "deleted_files": n}
+    return {"success": True, "trashed_files": n_files, "trashed_folders": n_folders}
 
 
 @router.post("/api/folders/{folder_id}/share")
@@ -484,9 +519,9 @@ async def share_download(request: Request, token: str, file_id: str, preview: bo
     if share.get("mode") not in ("view", "both"):
         raise HTTPException(403, "This link is upload-only")
     meta = entry_meta(settings.upload_dir, file_id)
-    if meta is None:
+    if meta is None or meta.get("trashed_at"):
         raise HTTPException(404)
-    if meta.get("folder") != share["folder_id"]:
+    if not folder_is_within(meta.get("folder"), share["folder_id"]):
         raise HTTPException(404)
     path = payload_path(file_id, settings.upload_dir, meta.get("ext", ""))
     ctype = meta.get("content_type") or _mime.guess_type(meta["filename"])[0] if preview else None
@@ -503,7 +538,7 @@ def share_thumb(request: Request, token: str, file_id: str):
     if share.get("mode") not in ("view", "both"):
         raise HTTPException(403, "This link is upload-only")
     meta = entry_meta(settings.upload_dir, file_id)
-    if meta is None or meta.get("folder") != share["folder_id"]:
+    if meta is None or meta.get("trashed_at") or not folder_is_within(meta.get("folder"), share["folder_id"]):
         raise HTTPException(404)
     thumb = thumbnail_path(file_id, payload_path(file_id, settings.upload_dir, meta.get("ext", "")))
     if thumb is None:
@@ -538,7 +573,7 @@ async def share_page(request: Request, token: str):
     mode = share.get("mode", "view")
     can_upload = mode in ("upload", "both")
     can_view = mode in ("view", "both")
-    files = [f for f in private_files() if f.get("folder") == share["folder_id"]] if can_view else []
+    files = [f for f in private_files() if folder_is_within(f.get("folder"), share["folder_id"])] if can_view else []
     base = base_url(request)
     if not wants_html(request):
         lines = [f"Shared folder: {name}", f"mode: {share['mode']}", f"files: {len(files)}", ""]
@@ -932,7 +967,7 @@ async def delpub_folder(request: Request, folder_id: str):
 @router.head("/dl/{file_id}")
 async def download(request: Request, file_id: str, preview: bool = False):
     meta = entry_meta(settings.upload_dir, file_id)
-    if meta is None:
+    if meta is None or meta.get("trashed_at"):
         raise HTTPException(404)
     path = payload_path(file_id, settings.upload_dir, meta.get("ext", ""))
     ctype = meta.get("content_type") or mimetypes.guess_type(meta.get("filename", ""))[0] if preview else None
@@ -943,7 +978,7 @@ async def download(request: Request, file_id: str, preview: bool = False):
 @router.head("/view/{file_id}")
 async def view_file(request: Request, file_id: str):
     meta = entry_meta(settings.upload_dir, file_id)
-    if meta is None:
+    if meta is None or meta.get("trashed_at"):
         raise HTTPException(404)
     path = payload_path(file_id, settings.upload_dir, meta.get("ext", ""))
     if not os.path.exists(path):
@@ -965,7 +1000,7 @@ def private_thumb(request: Request, file_id: str):
     if not authed(request):
         raise HTTPException(401, "Login required")
     meta = entry_meta(settings.upload_dir, file_id)
-    if meta is None:
+    if meta is None or meta.get("trashed_at"):
         raise HTTPException(404)
     thumb = thumbnail_path(file_id, payload_path(file_id, settings.upload_dir, meta.get("ext", "")))
     if thumb is None:
@@ -986,7 +1021,7 @@ async def zip_private_folder(request: Request, folder_id: str):
         raise HTTPException(404, "Folder not found")
     entries = []
     for f in private_files():
-        if f.get("folder") != folder_id:
+        if not folder_is_within(f.get("folder"), folder_id):
             continue
         p = payload_path(f["id"], settings.upload_dir, f.get("ext", ""))
         if os.path.exists(p):
@@ -1006,15 +1041,133 @@ async def zip_private_folder(request: Request, folder_id: str):
 
 @router.api_route("/del/{file_id}", methods=["GET", "POST"])
 async def delete_file(request: Request, file_id: str):
+    """Trash one private file (recoverable from the trash bin). Permanent
+    deletion is POST /api/trash/purge."""
     if not authed(request):
         if wants_html(request):
             return RedirectResponse(url="/login", status_code=303)
         return JSONResponse(status_code=401, content={"error": "unauthorized"})
-    delete_file_entry(settings.upload_dir, file_id)
-    forget_short_code(file_id)
+    trashed = trash_file_entry(file_id)
     if wants_html(request):
         return RedirectResponse(url="/", status_code=303)
-    return {"success": True}
+    return {"success": True, "trashed": trashed}
+
+
+@router.post("/api/trash/restore")
+async def trash_restore(request: Request, payload: TrashPayload):
+    """Bring a trashed file/folder subtree back to the drive."""
+    _need_admin(request)
+    if payload.folder_id:
+        if not restore_private_folder(payload.folder_id):
+            raise HTTPException(404, "Trashed folder not found")
+        return {"success": True, "folder_id": payload.folder_id}
+    if payload.file_id:
+        if not restore_file_entry(payload.file_id):
+            raise HTTPException(404, "Trashed file not found")
+        return {"success": True, "file_id": payload.file_id}
+    raise HTTPException(400, "Provide file_id or folder_id")
+
+
+@router.post("/api/trash/purge")
+async def trash_purge(request: Request, payload: TrashPayload):
+    """Permanently delete a trashed file/folder subtree."""
+    _need_admin(request)
+    if payload.folder_id:
+        n = purge_private_folder(payload.folder_id)
+        return {"success": True, "folder_id": payload.folder_id, "deleted_files": n}
+    if payload.file_id:
+        if not delete_file_entry(settings.upload_dir, payload.file_id):
+            raise HTTPException(404, "File not found")
+        forget_short_code(payload.file_id)
+        return {"success": True, "file_id": payload.file_id}
+    raise HTTPException(400, "Provide file_id or folder_id")
+
+
+@router.post("/api/trash/empty")
+async def trash_empty(request: Request):
+    """Permanently delete everything currently in the trash."""
+    _need_admin(request)
+    top_folders, files = list_trash()
+    n_files = 0
+    for fid in top_folders:
+        n_files += purge_private_folder(fid)
+    for f in files:
+        if delete_file_entry(settings.upload_dir, f["id"]):
+            forget_short_code(f["id"])
+            n_files += 1
+    return {"success": True, "deleted_files": n_files, "deleted_folders": len(top_folders)}
+
+
+@router.post("/api/upload/abort")
+async def abort_private_upload(request: Request, payload: AbortPayload):
+    """Cancel one private chunked upload: drop its staged chunks."""
+    _need_admin(request)
+    removed = discard_chunk_dir("priv", payload.upload_id)
+    return {"success": True, "upload_id": payload.upload_id, "discarded": removed}
+
+
+@router.get("/api/drive/list")
+async def drive_list(request: Request):
+    """One lazy page of drive file rows (HTML fragment) for list scrolling,
+    search and server-side sorting. Folders render once on the page itself;
+    this endpoint only pages files, in the same order the initial render
+    used, so appending pages preserves the sort."""
+    _need_admin(request)
+    from ..ui import DRIVE_PAGE_SIZE, private_file_rows
+
+    scope = (request.query_params.get("scope") or "private").strip()
+    folder = (request.query_params.get("folder") or "").strip()
+    q = (request.query_params.get("q") or "").strip().lower()
+    sort_by = (request.query_params.get("sort_by") or "time").strip()
+    sort_dir = (request.query_params.get("sort_dir") or "desc").strip()
+    try:
+        offset = max(0, int(request.query_params.get("offset") or 0))
+    except ValueError:
+        offset = 0
+    try:
+        limit = int(request.query_params.get("limit") or DRIVE_PAGE_SIZE)
+    except ValueError:
+        limit = DRIVE_PAGE_SIZE
+    limit = max(1, min(limit, 200))
+    base = base_url(request)
+    lang = lang_for(request)
+    if scope == "public":
+        files = public_files()
+        for f in files:
+            f["bytes"] = f.get("size", 0)
+            f["dl"] = (
+                f"{base}/dl/pub/{f['folder_id']}/{f['id']}" if f.get("folder_id") else f"{base}/dl/s/{f['id']}"
+            )
+            f["delete_url"] = f"{base}/delpub/{f['id']}?folder={f.get('folder_id') or ''}"
+            f["delete_post"] = True
+            f["rename_post"] = 1
+    else:
+        scope = "private"
+        folders = get_private_folders()
+        if folder not in folders:
+            folder = ""
+        files = [f for f in private_files() if (f.get("folder") or "") == folder]
+        for f in files:
+            f["delete_post"] = True
+    if q:
+        files = [f for f in files if q in str(f.get("name", "")).lower()]
+    reverse = sort_dir != "asc"
+    if sort_by == "name":
+        files.sort(key=lambda f: str(f.get("name", "")).lower(), reverse=reverse)
+    elif sort_by == "size":
+        files.sort(key=lambda f: int(f.get("bytes", f.get("size", 0)) or 0), reverse=reverse)
+    else:
+        files.sort(key=lambda f: float(f.get("ctime", 0) or 0), reverse=reverse)
+    total = len(files)
+    page_files = files[offset:offset + limit]
+    html_rows = private_file_rows(lang, page_files, base, scope=scope, wrap=False)
+    return {
+        "html": html_rows,
+        "offset": offset,
+        "next_offset": offset + len(page_files),
+        "has_more": offset + len(page_files) < total,
+        "total": total,
+    }
 
 
 @router.get("/SF-Pro.ttf")

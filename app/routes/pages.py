@@ -22,6 +22,7 @@ from ..storage import (
     download_analytics,
     get_private_folders,
     get_shares,
+    list_trash,
     private_files,
     public_files,
     public_folder_dir,
@@ -41,10 +42,71 @@ from .public_api import _folder_gate
 router = APIRouter()
 
 
+def _trash_html(request: Request) -> str:
+    """Trash bin (signed-in only): trashed private folders/files with
+    restore / purge / empty-trash actions (handled in app.js)."""
+    lang = lang_for(request)
+    top_folders, files = list_trash()
+    all_folders = get_private_folders(include_trashed=True)
+    rows = []
+    for fid in top_folders:
+        m = all_folders.get(fid) or {}
+        name = m.get("name") or t(lang, "unnamed_folder")
+        rows.append(
+            "<mdui-list-item>"
+            '<mdui-icon slot="icon" name="folder"></mdui-icon>'
+            f'<div><div class="fname">{html.escape(name)}</div></div>'
+            '<span slot="end-icon">'
+            f'<mdui-button variant="text" data-trash-restore data-folder="{html.escape(fid)}">{html.escape(t(lang, "trash_restore"))}</mdui-button>'
+            f'<mdui-button variant="text" color="error" data-trash-purge data-folder="{html.escape(fid)}">{html.escape(t(lang, "trash_purge"))}</mdui-button>'
+            "</span></mdui-list-item>"
+        )
+    for f in files:
+        rows.append(
+            "<mdui-list-item>"
+            '<mdui-icon slot="icon" name="description"></mdui-icon>'
+            f'<div><div class="fname">{html.escape(f["name"])}</div>'
+            f'<div class="fmeta">{html.escape(fmt_size(f.get("bytes", f.get("size", 0)) if "bytes" in f else f.get("size", 0)))}</div></div>'
+            '<span slot="end-icon">'
+            f'<mdui-button variant="text" data-trash-restore data-file="{html.escape(f["id"])}">{html.escape(t(lang, "trash_restore"))}</mdui-button>'
+            f'<mdui-button variant="text" color="error" data-trash-purge data-file="{html.escape(f["id"])}">{html.escape(t(lang, "trash_purge"))}</mdui-button>'
+            "</span></mdui-list-item>"
+        )
+    listing = (
+        f'<mdui-list class="file-list">{"".join(rows)}</mdui-list>'
+        if rows
+        else f'<p class="muted">{html.escape(t(lang, "trash_empty_bin"))}</p>'
+    )
+    empty_btn = (
+        f'<mdui-button variant="outlined" color="error" data-trash-empty>{html.escape(t(lang, "trash_empty_btn"))}</mdui-button>'
+        if rows else ""
+    )
+    return page(
+        t(lang, "trash_h"),
+        f"""
+        <div class="stack">
+          <mdui-card variant="outlined" class="card-pad">
+            <div class="form-row">
+              <a href="/"><mdui-button variant="text" icon="arrow_back">{html.escape(t(lang, "trash_back"))}</mdui-button></a>
+              <h2>{html.escape(t(lang, "trash_h"))}</h2>
+              {empty_btn}
+            </div>
+            {listing}
+          </mdui-card>
+        </div>""",
+        active="home",
+        authed=True,
+        lang=lang,
+        solo=private_only(request),
+    )
+
+
 def _dashboard_html(request: Request, is_signed_in: bool) -> str:
     base = base_url(request)
     lang = lang_for(request)
     if is_signed_in:
+        if (request.query_params.get("trash") or "") == "1":
+            return _trash_html(request)
         folders = get_private_folders()
         current = (request.query_params.get("folder") or "").strip()
         if current not in folders:

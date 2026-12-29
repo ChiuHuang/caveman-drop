@@ -15,9 +15,14 @@ import html
 import os
 
 from .i18n import EN, ZH, other, t
+from .storage import folder_ancestors
 from .thumbs import is_image_file
 
 _STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+
+# Drive listings render this many file rows up front; the rest load lazily
+# via /api/drive/list as the user scrolls (see app/static/app.js ListPager).
+DRIVE_PAGE_SIZE = 60
 
 
 def _static_v(name: str) -> str:
@@ -271,8 +276,15 @@ def limits_note(lang: str) -> str:
 
 
 def thread_panel(lang: str) -> str:
-    """IDM-style upload monitor: overall bar + segment map + 16 thread rows."""
+    """IDM-style upload monitor: overall bar + segment map + 16 thread rows,
+    plus the upload queue (pending files run one at a time) with per-file
+    and cancel-all controls. Cancelling aborts in-flight chunks and asks
+    the server to discard that upload's staged chunk dir."""
     return f"""<div class="tp" data-tp hidden>
+      <div data-tp-queue hidden>
+        <div class="tp-seglabel muted">{html.escape(t(lang, "tp_queue"))}</div>
+        <ul class="tp-queue" data-tp-queue-list></ul>
+      </div>
       <div class="tp-top">
         <strong data-tp-pct>0%</strong>
         <span data-tp-speed class="tpspeed"></span>
@@ -287,6 +299,7 @@ def thread_panel(lang: str) -> str:
       </table>
       <div class="form-row">
         <mdui-button variant="outlined" data-tp-pause>{html.escape(t(lang, "tp_pause"))}</mdui-button>
+        <mdui-button variant="outlined" color="error" data-tp-cancel>{html.escape(t(lang, "tp_cancel"))}</mdui-button>
       </div>
     </div>"""
 
@@ -320,15 +333,26 @@ def _meta_line(f: dict, lang: str = "en") -> str:
     return " · ".join(html.escape(b) for b in bits if b)
 
 
-def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str, copy_target: str | None = None) -> str:
+def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str, copy_target: str | None = None, page_url: str | None = None) -> str:
     # `bytes` is the authoritative byte count. `size` is a legacy KB value in
     # private/share listings — using it here made multi-thread downloads fetch
     # only size/1024 bytes (one tiny chunk) instead of the whole file.
+    # With page_url the eye goes to the full preview PAGE; without it, the
+    # legacy in-page dialog opens the raw preview URL (pv).
     size = f.get("bytes", f.get("size", 0))
+    if page_url:
+        eye = (
+            f'<a slot="end-icon" href="{html.escape(page_url)}" title="{html.escape(t(lang, "btn_preview"))}">'
+            '<mdui-button-icon icon="visibility"></mdui-button-icon></a>'
+        )
+    else:
+        eye = (
+            f'<mdui-button-icon slot="end-icon" icon="visibility" data-preview="{html.escape(pv)}"'
+            f' data-name="{html.escape(f["name"])}" title="{html.escape(t(lang, "btn_preview"))}"></mdui-button-icon>'
+        )
     return (
-        f'<mdui-button-icon slot="end-icon" icon="visibility" data-preview="{html.escape(pv)}"'
-        f' data-name="{html.escape(f["name"])}" title="{html.escape(t(lang, "btn_preview"))}"></mdui-button-icon>'
-        f'<mdui-button-icon slot="end-icon" icon="download" data-mt-download="{html.escape(dl)}"'
+        eye
+        + f'<mdui-button-icon slot="end-icon" icon="download" data-mt-download="{html.escape(dl)}"'
         f' data-name="{html.escape(f["name"])}" data-size="{size}"'
         f' title="{html.escape(t(lang, "btn_download"))}"></mdui-button-icon>'
         f'<mdui-button-icon slot="end-icon" icon="link" data-copy="{html.escape(copy_target or dl)}"'
@@ -336,22 +360,28 @@ def _row_buttons(lang: str, f: dict, dl: str, pv: str, copy_label: str, copy_tar
     )
 
 
-def _icon_html(f: dict, thumb_url: str | None, preview_url: str) -> str:
+def _icon_html(f: dict, thumb_url: str | None, preview_url: str, page_url: str | None = None) -> str:
     """Row-leading icon slot: a lazy JPEG thumbnail (click opens the same
     preview as the eye button) for raster images, else the generic file
     icon. The <img> hides itself on error, revealing the icon behind it,
     so corrupt/unsupported images degrade to the old look, not a broken
     picture glyph."""
     if thumb_url and is_image_file(f, f.get("name", "")):
+        img = (
+            f'<img class="thumb" src="{html.escape(thumb_url)}" alt=""'
+            ' loading="lazy" decoding="async" draggable="false"'
+            + ('' if page_url else
+               f' data-preview="{html.escape(preview_url)}"'
+               f' data-name="{html.escape(f["name"])}"')
+            + ' onerror="this.hidden=true">'
+        )
+        if page_url:
+            img = f'<a href="{html.escape(page_url)}">{img}</a>'
         return (
             '<span slot="icon" class="thumb-slot">'
             '<mdui-icon name="description"></mdui-icon>'
-            f'<img class="thumb" src="{html.escape(thumb_url)}" alt=""'
-            ' loading="lazy" decoding="async" draggable="false"'
-            f' data-preview="{html.escape(preview_url)}"'
-            f' data-name="{html.escape(f["name"])}"'
-            ' onerror="this.hidden=true">'
-            "</span>"
+            + img
+            + "</span>"
         )
     return '<mdui-icon slot="icon" name="description"></mdui-icon>'
 
@@ -373,12 +403,13 @@ def file_rows(lang: str, files: list[dict], folder_id: str, base: str, show_dele
             f'title="{html.escape(t(lang, "btn_delete"))}"></mdui-button-icon>'
             if show_delete else ""
         )
+        page_url = f"{base}/preview/pub/{folder_id}/{f['id']}"
         rows.append(
-            "<mdui-list-item>"
-            + _icon_html(f, f"{base}/thumb/pub/{folder_id}/{f['id']}", preview)
+            f'<mdui-list-item data-preview-page="{html.escape(page_url)}">'
+            + _icon_html(f, f"{base}/thumb/pub/{folder_id}/{f['id']}", preview, page_url)
             + f'<div><div class="fname">{html.escape(f["name"])}</div>'
             f'<div class="fmeta">{_meta_line(f, lang)}</div></div>'
-            + _row_buttons(lang, f, copy_target, preview, t(lang, "btn_copy_link"))
+            + _row_buttons(lang, f, copy_target, preview, t(lang, "btn_copy_link"), page_url=page_url)
             + delete_btn
             + "</mdui-list-item>"
         )
@@ -417,14 +448,21 @@ def private_file_rows(
         pv = f"{base}/view/{f['id']}" if scope == "private" else f"{dl}?preview=1"
         if scope == "private":
             thumb_url = f"{base}/thumb/{f['id']}"
+            page_url = f"{base}/preview/{f['id']}"
         elif scope == "public":
             thumb_url = (
                 f"{base}/thumb/pub/{f['folder_id']}/{f['id']}"
                 if f.get("folder_id")
                 else f"{base}/thumb/single/{f['id']}"
             )
+            page_url = (
+                f"{base}/preview/pub/{f['folder_id']}/{f['id']}"
+                if f.get("folder_id")
+                else f"{base}/preview/single/{f['id']}"
+            )
         else:
             thumb_url = None
+            page_url = None
         del_url = f.get("delete_url") or (base + "/del/" + f["id"])
         post = ' data-delete-post="1"' if f.get("delete_post") else ""
         rename = (
@@ -436,13 +474,14 @@ def private_file_rows(
         rows.append(
             "<mdui-list-item"
             f' draggable="true" data-move="{html.escape(f["id"])}" data-scope="{html.escape(scope)}"'
-            f' data-from="{html.escape(f.get("folder_id", "") or "")}"'
+            f' data-from="{html.escape(f.get("folder_id", "") or f.get("folder", "") or "")}"'
             f' data-name="{html.escape(f["name"])}"'
             f' data-sort-name="{html.escape(f["name"].lower())}"'
             f' data-sort-size="{int(f.get("bytes", f.get("size", 0)))}"'
             f' data-sort-time="{float(f.get("ctime", 0))}"'
-            ">"
-            + _icon_html(f, thumb_url, pv)
+            + (f' data-preview-page="{html.escape(page_url)}"' if page_url else "")
+            + ">"
+            + _icon_html(f, thumb_url, pv, page_url)
             + f'<div><div class="fname">{html.escape(f["name"])}</div>'
             f'<div class="fmeta">{_meta_line(f, lang)}</div></div>'
             + _row_buttons(
@@ -452,6 +491,7 @@ def private_file_rows(
                 pv,
                 t(lang, "btn_copy_link") if f.get("short_url") else t(lang, "btn_direct_link"),
                 copy_target=f.get("short_url") or dl,
+                page_url=page_url,
             )
             + rename
             + f'<mdui-button-icon slot="end-icon" icon="delete" data-delete="{html.escape(del_url)}"'
@@ -464,8 +504,8 @@ def private_file_rows(
     return f'<mdui-list class="file-list">{body}</mdui-list>' if wrap else body
 
 
-def sort_bar(lang: str) -> str:
-    return f"""<div class="sortbar" data-sortbar data-dir="desc" data-by="time">
+def sort_bar(lang: str, scope: str = "") -> str:
+    return f"""<div class="sortbar" data-sortbar data-scope="{html.escape(scope)}" data-dir="desc" data-by="time">
       <span class="muted">{html.escape(t(lang, "sort_by"))}</span>
       <mdui-button variant="filled" data-sort-by="time">{html.escape(t(lang, "sort_time"))}</mdui-button>
       <mdui-button variant="text" data-sort-by="size">{html.escape(t(lang, "sort_size"))}</mdui-button>
@@ -481,12 +521,13 @@ def share_file_rows(lang: str, files: list[dict], token: str, base: str) -> str:
     rows = []
     for f in files:
         dl = f"{base}/dl/sh/{token}/{f['id']}"
+        page_url = f"{base}/preview/sh/{token}/{f['id']}"
         rows.append(
-            "<mdui-list-item>"
-            + _icon_html(f, f"{base}/thumb/sh/{token}/{f['id']}", f"{dl}?preview=1")
+            f'<mdui-list-item data-preview-page="{html.escape(page_url)}">'
+            + _icon_html(f, f"{base}/thumb/sh/{token}/{f['id']}", f"{dl}?preview=1", page_url)
             + f'<div><div class="fname">{html.escape(f["name"])}</div>'
             f'<div class="fmeta">{_meta_line(f, lang)}</div></div>'
-            + _row_buttons(lang, f, dl, f"{dl}?preview=1", t(lang, "btn_copy_link"))
+            + _row_buttons(lang, f, dl, f"{dl}?preview=1", t(lang, "btn_copy_link"), page_url=page_url)
             + "</mdui-list-item>"
         )
     return f'<mdui-list class="file-list">{"".join(rows)}</mdui-list>'
@@ -516,6 +557,7 @@ def folder_row(
     base: str,
     shares: dict,
     public: bool = False,
+    parent: str = "",
 ) -> str:
     """A folder, in the same list as the files.
 
@@ -552,13 +594,26 @@ def folder_row(
             f' title="{html.escape(t(lang, "btn_delete"))}"></mdui-button-icon>'
         )
         scope = "private"
+    # Private folders: name is a span (single click selects, double-click
+    # opens — like Google Drive) and the row itself is draggable onto
+    # another folder/crumb to re-parent it. Public folders keep a plain
+    # link (they have no nesting and no drag-move).
+    if public:
+        name_html = f'<a class="fname" href="{html.escape(href)}">{html.escape(name)}</a>'
+        drag_attrs = ""
+    else:
+        name_html = f'<span class="fname">{html.escape(name)}</span>'
+        drag_attrs = (
+            f' draggable="true" data-movefolder="{html.escape(fid)}"'
+            f' data-from="{html.escape(parent)}" data-open="/?folder={html.escape(fid)}"'
+        )
     return (
-        f'<mdui-list-item class="frow" {_drop_attrs(scope, fid, name)}'
+        f'<mdui-list-item class="frow" {_drop_attrs(scope, fid, name)}{drag_attrs}'
         f' data-count="{count}"'
         f' data-sort-name="{html.escape(name.lower())}" data-sort-time="{float(ctime or 0)}"'
         f' data-sort-size="0">'
         '<mdui-icon slot="icon" name="folder"></mdui-icon>'
-        f'<div><a class="fname" href="{html.escape(href)}">{html.escape(name)}</a>'
+        f'<div>{name_html}'
         f'<div class="fmeta">{html.escape(t(lang, "drive_items", n=count))}</div></div>'
         f'<span slot="end-icon" class="frow-btns">{btns}</span>'
         "</mdui-list-item>"
@@ -569,30 +624,52 @@ def public_folder_row(lang: str, f: dict, base: str) -> str:
     return folder_row(lang, f["id"], f["name"], f["count"], f.get("ctime", 0), base, {}, public=True)
 
 
-def _drive_head(lang: str, cur: str, cur_name: str, n: int, tools: bool = True) -> str:
-    """Breadcrumb, the list title, and the two action icons — one header row."""
+def _drive_head(lang: str, cur: str, cur_name: str, n: int, tools: bool = True, folders: dict | None = None, storage_text: str = "") -> str:
+    """Breadcrumb (full ancestor chain for nested folders), list title,
+    storage line, and action icons — one header row."""
     root = t(lang, "drive_title")
     crumb = f'<a class="crumb" href="/" {_drop_attrs("private", "", root)}>{html.escape(root)}</a>'
     if cur:
+        if folders:
+            for anc in folder_ancestors(cur, folders):
+                anc_name = (folders.get(anc) or {}).get("name", "") or t(lang, "unnamed_folder")
+                crumb += (
+                    f'<span class="crumb-sep">/</span>'
+                    f'<a class="crumb" href="/?folder={html.escape(anc)}" {_drop_attrs("private", anc, anc_name)}>{html.escape(anc_name)}</a>'
+                )
         crumb += (
             f'<span class="crumb-sep">/</span><span class="crumb-now">{html.escape(cur_name)}</span>'
         )
-    actions = (
-        '<div class="form-row">'
-        f'<mdui-button-icon icon="create_new_folder" data-new-folder'
+    view_btns = (
+        '<div class="form-row view-toggle">'
+        f'<mdui-button-icon icon="view_module" data-view-mode="grid" title="{html.escape(t(lang, "view_grid"))}"></mdui-button-icon>'
+        f'<mdui-button-icon icon="view_list" data-view-mode="list" title="{html.escape(t(lang, "view_list"))}"></mdui-button-icon>'
+        "</div>"
+    )
+    tool_btns = (
+        f'<mdui-button-icon icon="create_new_folder" data-new-folder data-parent="{html.escape(cur)}"'
         f' title="{html.escape(t(lang, "drive_new_folder"))}"></mdui-button-icon>'
         f'<mdui-button-icon icon="cloud_upload" data-drive-upload'
         f' title="{html.escape(t(lang, "btn_upload"))}"></mdui-button-icon>'
         f'<mdui-button-icon icon="drive_folder_upload" data-drive-dir'
         f' title="{html.escape(t(lang, "btn_folder_upload"))}"></mdui-button-icon>'
-        "</div>"
+        f'<a href="/?trash=1" title="{html.escape(t(lang, "trash_h"))}"><mdui-button-icon icon="restore_from_trash"></mdui-button-icon></a>'
     ) if tools else ""
+    actions = f'<div class="form-row">{tool_btns}{view_btns}</div>'
+    storage_html = f'<div class="fmeta">{html.escape(storage_text)}</div>' if storage_text else ""
+    search_html = (
+        f'<mdui-text-field class="drive-search" data-drive-search '
+        f'placeholder="{html.escape(t(lang, "search_placeholder"))}" '
+        f'icon="search" clearable></mdui-text-field>'
+    )
     return f"""
           <div class="drive-head">
             <div class="drive-head-l">
               <nav class="crumbs">{crumb}</nav>
               <h2>{html.escape(t(lang, "drive_files_h", n=n, name=cur_name or root))}</h2>
+              {storage_html}
             </div>
+            {search_html}
             {actions}
           </div>"""
 
@@ -631,33 +708,65 @@ def drive_panel(
         f["delete_post"] = True
         f["rename_post"] = 1
 
+    # Nested folders: only direct children of the folder being viewed are
+    # listed (their parent chain is the breadcrumb), and a folder's count
+    # is its direct items (files + subfolders), like a real drive.
     counts: dict[str, int] = {}
     for f in files:
         if f.get("folder"):
             counts[f["folder"]] = counts.get(f["folder"], 0) + 1
+    for m in folders.values():
+        p = str((m or {}).get("parent") or "")
+        if p:
+            counts[p] = counts.get(p, 0) + 1
+    child_ids = [
+        fid for fid, m in folders.items()
+        if str((m or {}).get("parent") or "") == (current or "")
+    ]
     folder_rows = [
         folder_row(
-            lang, fid, m.get("name") or t(lang, "unnamed_folder"), counts.get(fid, 0),
-            m.get("ctime", 0), base, shares,
+            lang, fid, folders[fid].get("name") or t(lang, "unnamed_folder"), counts.get(fid, 0),
+            folders[fid].get("ctime", 0), base, shares, parent=current,
         )
-        for fid, m in folders.items()
-        if fid != current
+        for fid in child_ids
     ]
     prows = "".join(public_folder_row(lang, f, base) for f in public_folders)
     n_pub = len(public)
+    storage_text = t(
+        lang, "drive_storage",
+        size=fmt_size(sum(int(f.get("bytes", 0) or 0) for f in files)),
+    )
 
-    def listing(rows: str) -> str:
-        if not rows:
+    def drive_listing(scope: str, folder: str, all_files: list[dict], folder_rows_html: str) -> str:
+        """First lazy page of files (folders always fully rendered — they are
+        few); the rest loads via /api/drive/list as the user scrolls."""
+        if not folder_rows_html and not all_files:
             return f'<mdui-card variant="filled" class="empty">{html.escape(t(lang, "empty_files"))}</mdui-card>'
-        return f'<mdui-list class="file-list">{rows}</mdui-list>'
+        first = all_files[:DRIVE_PAGE_SIZE]
+        rows = folder_rows_html + private_file_rows(
+            lang, first, base, scope=scope, wrap=False
+        )
+        sentinel = ""
+        if len(all_files) > len(first):
+            sentinel = (
+                f'<div data-list-sentinel>'
+                f'<mdui-button variant="text" data-list-more>{html.escape(t(lang, "load_more"))}</mdui-button>'
+                f"</div>"
+            )
+        return (
+            f'<mdui-list class="file-list" data-drive-list data-scope="{html.escape(scope)}"'
+            f' data-folder="{html.escape(folder)}" data-offset="{len(first)}"'
+            f' data-total="{len(all_files)}" data-q="" data-sort-by="time" data-sort-dir="desc">'
+            f"{rows}</mdui-list>{sentinel}"
+        )
 
     drive = f"""
           {_private_upload_form(lang, current)}
           <mdui-card variant="outlined" class="card-pad"
             {_drop_attrs("private", current, cur_name or t(lang, "drive_title"))}>
-            {_drive_head(lang, current, cur_name, len(folder_rows) + len(shown))}
-            {sort_bar(lang)}
-            {listing("".join(folder_rows) + private_file_rows(lang, shown, base, wrap=False))}
+            {_drive_head(lang, current, cur_name, len(folder_rows) + len(shown), folders=folders, storage_text=storage_text)}
+            {sort_bar(lang, "private")}
+            {drive_listing("private", current, shown, "".join(folder_rows))}
           </mdui-card>"""
     if solo:
         return f'<div class="drive" data-drive data-solo>{drive}</div>'
@@ -666,8 +775,8 @@ def drive_panel(
           {public_upload_form(lang=lang)}
           <mdui-card variant="outlined" class="card-pad">
             {_drive_head(lang, "", t(lang, "tab_public_short"), len(public_folders) + n_pub, tools=False)}
-            {sort_bar(lang)}
-            {listing(prows + private_file_rows(lang, public, base, scope="public", wrap=False))}
+            {sort_bar(lang, "public")}
+            {drive_listing("public", "", public, prows)}
           </mdui-card>
         </div>"""
     tabs = f"""

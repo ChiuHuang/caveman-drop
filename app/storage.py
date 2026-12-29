@@ -926,6 +926,22 @@ def chunk_dir(prefix: str, upload_id: str) -> str:
     return d
 
 
+def discard_chunk_dir(prefix: str, upload_id: str) -> bool:
+    """Drop one cancelled upload's scratch dir (its staged chunks only —
+    stored blobs are content-addressed under bin/, never touched here,
+    so a chunk shared with another entry is safe). True when removed."""
+    validate_upload_id(upload_id)
+    if not re.fullmatch(r"[a-z]+", prefix or ""):
+        raise HTTPException(400, "Invalid chunk prefix")
+    d = os.path.join(settings.tmp_dir, f"{prefix}_{upload_id}")
+    if not os.path.isdir(d):
+        return False
+    import shutil
+
+    shutil.rmtree(d, ignore_errors=True)
+    return not os.path.exists(d)
+
+
 def uploaded_chunk_indexes(
     prefix: str, upload_id: str, expected: list[tuple[int, str, int | None]]
 ) -> list[int]:
@@ -1348,7 +1364,7 @@ def public_files() -> list[dict[str, Any]]:
 def move_entry(dirname: str, file_id: str, folder_id: str | None) -> bool:
     """Point an existing entry at another folder (drag and drop)."""
     meta = entry_meta(dirname, file_id)
-    if meta is None:
+    if meta is None or meta.get("trashed_at"):
         return False
     meta["folder"] = folder_id or None
     save_entry(dirname, file_id, meta)
@@ -1412,9 +1428,9 @@ def delete_public_folder(folder_id: str) -> int:
     return n
 
 
-def private_files() -> list[dict[str, Any]]:
+def private_files(include_trashed: bool = False) -> list[dict[str, Any]]:
     files: list[dict[str, Any]] = []
-    folders = get_private_folders()
+    folders = get_private_folders(include_trashed=include_trashed)
     if not os.path.isdir(settings.upload_dir):
         return files
     for fn in os.listdir(settings.upload_dir):
@@ -1423,6 +1439,8 @@ def private_files() -> list[dict[str, Any]]:
         fid = fn[:-5]
         meta = entry_meta(settings.upload_dir, fid)
         if meta is None:
+            continue
+        if meta.get("trashed_at") and not include_trashed:
             continue
         size = meta["size"]
         fid_folder = meta.get("folder")
@@ -1436,6 +1454,8 @@ def private_files() -> list[dict[str, Any]]:
             }
         )
     files.sort(key=lambda x: x["ctime"], reverse=True)
+    if include_trashed:
+        return files  # trash listings get no capability links minted for them
     # Obscure-subdomain capability links, minted once per file, so private
     # listings can copy the short link by default instead of the direct URL.
     links = private_links_for([f["id"] for f in files])
@@ -1705,7 +1725,9 @@ def _private_folders_path() -> str:
     return os.path.join(settings.upload_dir, "folders.json")
 
 
-def get_private_folders() -> dict[str, dict]:
+def _load_private_folders() -> dict[str, dict]:
+    """Raw folders.json, trashed folders included. Mutators must use this
+    (and save the whole dict back) so trashed entries are never dropped."""
     try:
         with open(_private_folders_path(), encoding="utf-8") as f:
             data = json.load(f)
@@ -1714,35 +1736,111 @@ def get_private_folders() -> dict[str, dict]:
         return {}
 
 
+def get_private_folders(include_trashed: bool = False) -> dict[str, dict]:
+    """Live (non-trashed) private folders by id, unless asked for trash."""
+    d = _load_private_folders()
+    if include_trashed:
+        return d
+    return {fid: m for fid, m in d.items() if not (m or {}).get("trashed_at")}
+
+
+def folder_parent(fid: str, folders: dict | None = None) -> str:
+    """Parent folder id, or "" for a top-level folder."""
+    folders = _load_private_folders() if folders is None else folders
+    return str((folders.get(fid) or {}).get("parent") or "")
+
+
+def folder_ancestors(fid: str, folders: dict | None = None) -> list[str]:
+    """Ancestor folder ids, top-level first, excluding fid itself."""
+    folders = _load_private_folders() if folders is None else folders
+    chain: list[str] = []
+    seen = {fid}
+    cur = folder_parent(fid, folders)
+    while cur and cur in folders and cur not in seen:
+        chain.append(cur)
+        seen.add(cur)
+        cur = folder_parent(cur, folders)
+    chain.reverse()
+    return chain
+
+
+def folder_descendants(fid: str, folders: dict | None = None) -> set[str]:
+    """All folder ids below fid (excluding fid), cycle-safe."""
+    folders = _load_private_folders() if folders is None else folders
+    children: dict[str, list[str]] = {}
+    for cid, meta in folders.items():
+        children.setdefault(str((meta or {}).get("parent") or ""), []).append(cid)
+    out: set[str] = set()
+    stack = list(children.get(fid, []))
+    while stack:
+        cur = stack.pop()
+        if cur in out:
+            continue
+        out.add(cur)
+        stack.extend(children.get(cur, []))
+    return out
+
+
+def folder_is_within(fid: str | None, ancestor: str, folders: dict | None = None) -> bool:
+    """True when fid is ancestor itself or one of its descendants."""
+    if not fid or not ancestor:
+        return False
+    return fid == ancestor or ancestor in folder_ancestors(fid, folders)
+
+
 def save_private_folders(d: dict) -> None:
     with open(_private_folders_path(), "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False)
 
 
 def create_private_folder(
-    name: str, default_name: str = "", perm: str = "both"
+    name: str, default_name: str = "", perm: str = "both", parent: str = ""
 ) -> tuple[str, dict]:
-    """New private folder. `perm` is the default access mode of its share
-    links: view (list + download), upload (dropbox), or both."""
+    """New private folder, optionally inside ``parent`` (nested folders).
+    `perm` is the default access mode of its share links: view (list +
+    download), upload (dropbox), or both."""
     import uuid
 
+    parent = str(parent or "")
+    d = _load_private_folders()
+    if parent and (parent not in d or (d.get(parent) or {}).get("trashed_at")):
+        raise HTTPException(404, "Parent folder not found")
     fid = str(uuid.uuid4())
     meta = {
         "name": clean_name(name) or default_name or "folder",
         "ctime": time.time(),
         "perm": perm if perm in ("view", "upload", "both") else "both",
     }
-    d = get_private_folders()
+    if parent:
+        meta["parent"] = parent
     d[fid] = meta
     save_private_folders(d)
     return fid, meta
+
+
+def move_private_folder(fid: str, parent: str = "") -> dict:
+    """Re-parent a folder (drag folder onto folder/crumb). ``parent=""``
+    moves it to the top level. Cycles are rejected."""
+    parent = str(parent or "")
+    d = _load_private_folders()
+    if fid not in d or (d.get(fid) or {}).get("trashed_at"):
+        raise HTTPException(404, "Folder not found")
+    if parent:
+        if parent not in d or (d.get(parent) or {}).get("trashed_at"):
+            raise HTTPException(404, "Parent folder not found")
+        if parent == fid or parent in folder_descendants(fid, d):
+            raise HTTPException(400, "Cannot move a folder into itself or its subfolder")
+    d[fid]["parent"] = parent
+    d[fid]["mtime"] = time.time()
+    save_private_folders(d)
+    return d[fid]
 
 
 def set_private_folder_perm(fid: str, perm: str) -> str:
     """Change a private folder's default share-link mode. Returns what stuck."""
     if perm not in ("view", "upload", "both"):
         perm = "both"
-    d = get_private_folders()
+    d = _load_private_folders()
     if fid not in d:
         raise HTTPException(404, "Folder not found")
     d[fid]["perm"] = perm
@@ -1753,7 +1851,7 @@ def set_private_folder_perm(fid: str, perm: str) -> str:
 
 def rename_private_folder(fid: str, name: str, default_name: str = "") -> str:
     """Change a private folder's display name. Returns the name that stuck."""
-    d = get_private_folders()
+    d = _load_private_folders()
     if fid not in d:
         raise HTTPException(404, "Folder not found")
     new = clean_name(name) or default_name or d[fid].get("name", "")
@@ -1784,11 +1882,10 @@ def rename_public_folder(folder_id: str, name: str, default_name: str = "") -> s
     return new
 
 
-def delete_private_folder(fid: str) -> int:
-    d = get_private_folders()
-    if fid not in d:
-        raise HTTPException(404, "Folder not found")
-    n = 0
+def _iter_private_entry_metas():
+    """(file_id, raw meta dict) for every private entry json on disk."""
+    if not os.path.isdir(settings.upload_dir):
+        return
     for fn in os.listdir(settings.upload_dir):
         if not fn.endswith(".json") or fn in ("folders.json", "shares.json"):
             continue
@@ -1798,16 +1895,137 @@ def delete_private_folder(fid: str) -> int:
                 meta = json.load(f)
         except (OSError, ValueError):
             continue
-        if meta.get("folder") == fid:
-            if delete_file_entry(settings.upload_dir, fn[:-5]):
+        if isinstance(meta, dict):
+            yield fn[:-5], meta
+
+
+def trash_file_entry(fid: str) -> bool:
+    """Soft-delete one private file (trash). Bytes stay in the blob store."""
+    meta = entry_meta(settings.upload_dir, fid)
+    if meta is None or meta.get("trashed_at"):
+        return False
+    meta["trashed_at"] = time.time()
+    meta.pop("trash_batch", None)
+    save_entry(settings.upload_dir, fid, meta)
+    return True
+
+
+def _untrash_folder_chain(fid: str, d: dict) -> None:
+    for cur in [fid, *folder_ancestors(fid, d)]:
+        m = d.get(cur) or {}
+        m.pop("trashed_at", None)
+        m.pop("trash_batch", None)
+
+
+def restore_file_entry(fid: str) -> bool:
+    """Bring a trashed private file back (untrashing its folder chain so
+    it is visible again)."""
+    meta = entry_meta(settings.upload_dir, fid)
+    if meta is None or not meta.get("trashed_at"):
+        return False
+    folder = str(meta.get("folder") or "")
+    if folder:
+        d = _load_private_folders()
+        if folder in d:
+            _untrash_folder_chain(folder, d)
+            save_private_folders(d)
+    meta.pop("trashed_at", None)
+    meta.pop("trash_batch", None)
+    save_entry(settings.upload_dir, fid, meta)
+    return True
+
+
+def trash_private_folder(fid: str) -> tuple[int, int]:
+    """Trash a folder subtree as one batch: the folder, its subfolders and
+    every file inside them. Returns (files_trashed, folders_trashed)."""
+    d = _load_private_folders()
+    if fid not in d or (d.get(fid) or {}).get("trashed_at"):
+        raise HTTPException(404, "Folder not found")
+    subtree = {fid} | folder_descendants(fid, d)
+    batch = secrets.token_hex(16)
+    now = time.time()
+    for sfid in subtree:
+        d[sfid]["trashed_at"] = now
+        d[sfid]["trash_batch"] = batch
+    save_private_folders(d)
+    n = 0
+    for efid, meta in _iter_private_entry_metas():
+        if str(meta.get("folder") or "") in subtree and not meta.get("trashed_at"):
+            meta["trashed_at"] = now
+            meta["trash_batch"] = batch
+            save_entry(settings.upload_dir, efid, meta)
+            n += 1
+    return n, len(subtree)
+
+
+def restore_private_folder(fid: str) -> bool:
+    """Restore a trashed folder subtree: folders in it plus the files that
+    were trashed together with it (same batch). Files trashed on their own
+    before/after stay in the trash."""
+    d = _load_private_folders()
+    meta = d.get(fid) or {}
+    if fid not in d or not meta.get("trashed_at"):
+        return False
+    batch = meta.get("trash_batch")
+    subtree = {fid} | folder_descendants(fid, d)
+    for sfid in subtree:
+        (d.get(sfid) or {}).pop("trashed_at", None)
+        (d.get(sfid) or {}).pop("trash_batch", None)
+    _untrash_folder_chain(fid, d)
+    save_private_folders(d)
+    if batch:
+        for efid, emeta in _iter_private_entry_metas():
+            if emeta.get("trash_batch") == batch and emeta.get("trashed_at"):
+                emeta.pop("trashed_at", None)
+                emeta.pop("trash_batch", None)
+                save_entry(settings.upload_dir, efid, emeta)
+    return True
+
+
+def purge_private_folder(fid: str) -> int:
+    """Permanently delete a folder subtree: every file inside (trashed or
+    not), the folder metas and their share links. Returns files deleted."""
+    d = _load_private_folders()
+    if fid not in d:
+        raise HTTPException(404, "Folder not found")
+    subtree = {fid} | folder_descendants(fid, d)
+    n = 0
+    for efid, meta in list(_iter_private_entry_metas()):
+        if str(meta.get("folder") or "") in subtree:
+            if delete_file_entry(settings.upload_dir, efid):
                 n += 1
-    d.pop(fid, None)
+    for sfid in subtree:
+        d.pop(sfid, None)
     save_private_folders(d)
     shares = get_shares()
-    for token in [t for t, s in shares.items() if s.get("folder_id") == fid]:
+    for token in [t for t, s in shares.items() if s.get("folder_id") in subtree]:
         shares.pop(token, None)
     save_shares(shares)
     return n
+
+
+def delete_private_folder(fid: str) -> int:
+    """Back-compat alias: permanent subtree delete (see purge_private_folder).
+    The drive UI now trashes instead of calling this directly."""
+    return purge_private_folder(fid)
+
+
+def list_trash() -> tuple[list[str], list[dict[str, Any]]]:
+    """(top-level trashed folder ids, individually trashed files).
+    Files inside a trashed folder are managed through that folder's
+    restore/purge, so they are not listed separately here."""
+    d = _load_private_folders()
+    trashed_folders = {fid for fid, m in d.items() if (m or {}).get("trashed_at")}
+    top = [
+        fid for fid in trashed_folders
+        if not any(a in trashed_folders for a in folder_ancestors(fid, d))
+    ]
+    files: list[dict[str, Any]] = []
+    for efid, meta in _iter_private_entry_metas():
+        if meta.get("trashed_at") and str(meta.get("folder") or "") not in trashed_folders:
+            files.append(_entry_view(efid, meta))
+    files.sort(key=lambda f: f.get("ctime", 0), reverse=True)
+    return sorted(top), files
 
 
 def public_folder_name(folder_id: str) -> str:

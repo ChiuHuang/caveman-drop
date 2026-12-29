@@ -37,6 +37,7 @@ from ..storage import (
     check_rate_limit,
     chunk_dir,
     clean_name,
+    discard_chunk_dir,
     download_capped,
     download_gate,
     download_throttle,
@@ -97,6 +98,10 @@ class PublicMergePayload(BaseModel):
     # Optional per-part sha256 pin: merge rejects (409) and drops a stored
     # part whose bytes do not match, instead of assembling a wrong file.
     chunk_hashes: Optional[list[str]] = None
+
+
+class AbortPayload(BaseModel):
+    upload_id: str
 
 
 class HashCheckPayload(BaseModel):
@@ -391,6 +396,15 @@ async def public_create_folder(request: Request):
     }
 
 
+@router.post("/api/public/upload/abort")
+async def abort_public_upload(payload: AbortPayload):
+    """Cancel one public/share chunked upload: drop its staged chunks.
+    Same authority as the chunk endpoint itself (both keyed by upload_id);
+    stored blobs are content-addressed and never touched."""
+    removed = discard_chunk_dir("pub", payload.upload_id)
+    return {"success": True, "upload_id": payload.upload_id, "discarded": removed}
+
+
 @router.post("/api/public/chunk")
 async def public_chunk(
     request: Request,
@@ -633,7 +647,7 @@ async def _serve_short_code(request: Request, code: str, preview: bool = False):
     pfid = resolve_private_link(request.headers.get("host", ""), stem)
     if pfid:
         meta = entry_meta(settings.upload_dir, pfid)
-        if meta is not None:
+        if meta is not None and not meta.get("trashed_at"):
             path = payload_path(pfid, settings.upload_dir, meta.get("ext", ""))
             if os.path.exists(path):
                 resp = stream_download(

@@ -56,6 +56,11 @@
       permPick: "非擁有者的權限", permReadonly: "只能讀取", permUpload: "只能上傳",
       permBoth: "讀取＋上傳", sharePick: "分享連結的權限", permOk: "已更新權限",
       shareMode: "分享連結", qrTitle: "分享 QR 碼", dlCount: "下載 {n} 次",
+      cancelled: "上傳已取消", queued: "已排隊", uploading: "上傳中",
+      qDone: "完成", qFailed: "失敗", qCancelled: "已取消",
+      trashed: "已移到垃圾桶", restored: "已還原", purged: "已永久刪除",
+      trashEmptied: "垃圾桶已清空", trashFail: "垃圾桶操作失敗",
+      moveFolderFail: "移動資料夾失敗",
     },
     en: {
       copied: "Link copied", copyFail: "Copy failed", needFile: "Pick a file first",
@@ -93,6 +98,11 @@
       permPick: "Permission for others", permReadonly: "Read only", permUpload: "Upload only",
       permBoth: "Read + upload", sharePick: "Link access", permOk: "Permission updated",
       shareMode: "Share link", qrTitle: "Share QR code", dlCount: "{n} downloads",
+      cancelled: "Upload cancelled", queued: "Queued", uploading: "Uploading",
+      qDone: "Done", qFailed: "Failed", qCancelled: "Cancelled",
+      trashed: "Moved to trash", restored: "Restored", purged: "Deleted forever",
+      trashEmptied: "Trash emptied", trashFail: "Trash action failed",
+      moveFolderFail: "Could not move folder",
     },
   };
   const S = T[LANG === "zh-TW" ? "zh" : "en"];
@@ -104,12 +114,23 @@
               en: "Delete public folder \u201c{name}\u201d and its {n} files?" },
     file: { zh: "確定要刪除「{name}」嗎？此動作無法復原。",
             en: "Delete \u201c{name}\u201d? This cannot be undone." },
+    fileTrash: { zh: "把「{name}」移到垃圾桶嗎？可隨時還原。",
+            en: "Move \u201c{name}\u201d to the trash? You can restore it anytime." },
+    dirTrash: { zh: "確定把資料夾「{name}」（含 {n} 個檔案）移到垃圾桶嗎？可隨時還原。",
+            en: "Move folder \u201c{name}\u201d and its {n} files to the trash? You can restore it anytime." },
+    purge: { zh: "確定要永久刪除「{name}」嗎？此動作無法復原。",
+            en: "Permanently delete \u201c{name}\u201d? This cannot be undone." },
+    emptyTrash: { zh: "要永久刪除垃圾桶裡所有檔案嗎？此操作無法復原。",
+            en: "Permanently delete everything in the trash? This cannot be undone." },
     unshare: { zh: "確定取消這個分享連結嗎？", en: "Revoke this share link?" },
   };
   const key = LANG === "zh-TW" ? "zh" : "en";
   const folderConfirm = (n, c) => fill(CONFIRM.dir[key], { name: n, n: c });
+  const folderTrashConfirm = (n, c) => fill(CONFIRM.dirTrash[key], { name: n, n: c });
   const pubFolderConfirm = (n, c) => fill(CONFIRM.pubdir[key], { name: n, n: c });
   const fileConfirm = (n) => fill(CONFIRM.file[key], { name: n });
+  const fileTrashConfirm = (n) => fill(CONFIRM.fileTrash[key], { name: n });
+  const purgeConfirm = (n) => fill(CONFIRM.purge[key], { name: n });
 
   function ready(fn) {
     if (document.readyState !== "loading") fn();
@@ -158,15 +179,18 @@
   // XHR upload so we get real byte-level progress (fetch cannot report it).
   // onByte(loaded) fires as the body actually leaves the browser, which is what
   // the speed readout and the progress bar should follow.
-  function xhrPost(url, formData, onByte) {
+  function xhrPost(url, formData, onByte, liveSet) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      if (liveSet) liveSet.add(xhr);
+      const forget = () => { if (liveSet) liveSet.delete(xhr); };
       xhr.open("POST", url, true);
       xhr.responseType = "text";
       if (onByte) {
         xhr.upload.onprogress = (ev) => onByte(ev.loaded);
       }
       xhr.onload = () => {
+        forget();
         if (xhr.status < 200 || xhr.status >= 300) {
           reject(new Error("HTTP " + xhr.status));
           return;
@@ -175,8 +199,8 @@
         try { data = JSON.parse(xhr.responseText || "{}"); } catch { /* 非 JSON 就忽略 */ }
         resolve(data);
       };
-      xhr.onerror = () => reject(new Error("network error"));
-      xhr.onabort = () => reject(new Error("aborted"));
+      xhr.onerror = () => { forget(); reject(new Error("network error")); };
+      xhr.onabort = () => { forget(); reject(new Error("aborted")); };
       xhr.send(formData);
     });
   }
@@ -213,6 +237,8 @@
     const dl = f.dl
       || (pub ? (f.folder_id ? `/dl/pub/${f.folder_id}/${f.id}` : `/dl/s/${f.id}`) : `/dl/${f.id}`);
     const pv = pub ? dl + "?preview=1" : `/view/${f.id}`;
+    const pageUrl = !pub ? `/preview/${f.id}`
+      : f.folder_id ? `/preview/pub/${f.folder_id}/${f.id}` : `/preview/single/${f.id}`;
     const copyTarget = f.short_url || dl;
     const copyLabel = f.short_url ? S.copyLink : S.directLink;
     const delUrl = pub ? `/delpub/${f.id}?folder=${encodeURIComponent(f.folder_id || "")}` : `/del/${f.id}`;
@@ -222,18 +248,17 @@
       : pub ? (f.folder_id ? `/thumb/pub/${f.folder_id}/${f.id}` : `/thumb/single/${f.id}`)
       : `/thumb/${f.id}`;
     const iconHtml = thumb
-      ? `<span slot="icon" class="thumb-slot"><mdui-icon name="description"></mdui-icon><img class="thumb" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" draggable="false" data-preview="${esc(pv)}" data-name="${esc(f.name)}" onerror="this.hidden=true"></span>`
+      ? `<span slot="icon" class="thumb-slot"><mdui-icon name="description"></mdui-icon><a href="${esc(pageUrl)}"><img class="thumb" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" draggable="false" data-name="${esc(f.name)}" onerror="this.hidden=true"></a></span>`
       : '<mdui-icon slot="icon" name="description"></mdui-icon>';
     return (
-      `<mdui-list-item draggable="true" data-move="${esc(f.id)}"` +
+      `<mdui-list-item draggable="true" data-move="${esc(f.id)}" data-preview-page="${esc(pageUrl)}"` +
       ` data-scope="${pub ? "public" : "private"}" data-from="${esc(f.folder_id || "")}"` +
       ` data-name="${esc(f.name)}" data-sort-name="${esc(String(f.name).toLowerCase())}"` +
       ` data-sort-size="${esc(String(f.bytes || 0))}" data-sort-time="${esc(String(f.ctime || 0))}">` +
       iconHtml +
       `<div><div class="fname">${esc(f.name)}</div>` +
       `<div class="fmeta">${esc(metaLine(f))}</div></div>` +
-      `<mdui-button-icon slot="end-icon" icon="visibility" data-preview="${esc(pv)}"` +
-      ` data-name="${esc(f.name)}" title="${esc(S.preview)}"></mdui-button-icon>` +
+      `<a slot="end-icon" href="${esc(pageUrl)}" title="${esc(S.preview)}"><mdui-button-icon icon="visibility"></mdui-button-icon></a>` +
       `<mdui-button-icon slot="end-icon" icon="download" data-mt-download="${esc(dl)}"` +
       ` data-name="${esc(f.name)}" data-size="${esc(String(f.bytes || 0))}"` +
       ` title="${esc(S.download)}"></mdui-button-icon>` +
@@ -247,7 +272,7 @@
     );
   }
 
-  function folderRowHtml(fid, name, count, ctime, isPublic) {
+  function folderRowHtml(fid, name, count, ctime, isPublic, parent) {
     const href = isPublic ? `/f/${fid}` : `/?folder=${fid}`;
     const zipHref = isPublic ? `/zip/f/${fid}` : `/zip/${fid}`;
     let btns;
@@ -272,13 +297,18 @@
         ` data-name="${esc(name)}" data-count="${count}" title="${esc(S.delBtn)}"></mdui-button-icon>`
       );
     }
+    const dragAttrs = isPublic ? ""
+      : ` draggable="true" data-movefolder="${esc(fid)}" data-from="${esc(parent || "")}" data-open="/?folder=${esc(fid)}"`;
+    const nameHtml = isPublic
+      ? `<a class="fname" href="${esc(href)}">${esc(name)}</a>`
+      : `<span class="fname">${esc(name)}</span>`;
     return (
-      `<mdui-list-item class="frow" data-dropscope="${isPublic ? "public" : "private"}"` +
+      `<mdui-list-item class="frow" data-dropscope="${isPublic ? "public" : "private"}"${dragAttrs}` +
       ` data-dropfolder="${esc(fid)}" data-droplabel="${esc(name)}" data-count="${count}"` +
       ` data-sort-name="${esc(String(name).toLowerCase())}" data-sort-time="${esc(String(ctime || 0))}"` +
       ' data-sort-size="0">' +
       '<mdui-icon slot="icon" name="folder"></mdui-icon>' +
-      `<div><a class="fname" href="${esc(href)}">${esc(name)}</a>` +
+      `<div>${nameHtml}` +
       `<div class="fmeta">${esc(fill(S.items, { n: count }))}</div></div>` +
       `<span slot="end-icon" class="frow-btns">${btns}</span>` +
       "</mdui-list-item>"
@@ -403,14 +433,15 @@
   }
 
   // ---- 分段上傳（含線程表 + 分段條 + 測速 + 暫停）----
-  async function chunkedUpload(form, theFile) {
+  async function chunkedUpload(form, theFile, opts) {
+    opts = opts || {};
     const file = theFile || (function () {
       for (const inp of form.querySelectorAll('input[type="file"]')) {
         if (inp.files && inp.files[0]) return inp.files[0];
       }
       return null;
     })();
-    if (!file) { window.toast(S.needFile); return; }
+    if (!file) { window.toast(S.needFile); return "failed"; }
     const mergeUrl = form.getAttribute("data-merge");
     const isPublic = form.hasAttribute("data-public");
     const btn = form.querySelector("[type=submit]");
@@ -423,6 +454,7 @@
     const segCount = panel && panel.querySelector("[data-tp-segcount]");
     const rowsBox = panel && panel.querySelector("[data-tp-rows]");
     const pauseBtn = panel && panel.querySelector("[data-tp-pause]");
+    const cancelBtn = panel && panel.querySelector("[data-tp-cancel]");
 
     const total = Math.max(1, Math.ceil(file.size / CHUNK));
     // Provisional id from metadata alone: uploading can start immediately
@@ -439,6 +471,20 @@
       next: 0, done: 0, sentBytes: 0, failed: null,
       paused: false, cancelled: false, maxThreads: Math.min(THREADS, total),
       have: new Set(),  // chunk indexes the server already holds (hash-matched)
+      xhrs: new Set(),  // in-flight chunk XHRs, aborted on cancel
+    };
+    if (opts.onUploadId) opts.onUploadId(uploadId);
+    const abortUrl = isPublic ? "/api/public/upload/abort" : "/api/upload/abort";
+    const cancelUpload = () => {
+      if (state.cancelled) return;
+      state.cancelled = true;
+      state.xhrs.forEach((x) => { try { x.abort(); } catch (e) { /* already gone */ } });
+      if (typeof watch !== "undefined" && watch) { try { watch.close(); } catch (e) { /* gone */ } }
+    };
+    state.__cancel = cancelUpload;
+    if (opts.registerCancel) opts.registerCancel(cancelUpload);
+    const discardChunks = async () => {
+      try { await postJSON(abortUrl, { upload_id: uploadId }); } catch (e) { /* scratch only */ }
     };
     // 用前幾個 chunk 量到的真實速度決定並行數。量測視窗從「第一個位元組真的
     // 送出」開始算，所以不會把 16 條連線的 TLS 握手算成慢速。
@@ -545,6 +591,14 @@
         panel.style.setProperty("--pulse-dur", mbs > 50 ? ".3s" : mbs > 10 ? ".6s" : mbs > 0.5 ? "1.2s" : "2s");
       }
     }, 250);
+    if (cancelBtn && !cancelBtn.dataset.bound) {
+      cancelBtn.dataset.bound = "1";
+      cancelBtn.addEventListener("click", () => {
+        const st = panel && panel.__state;
+        if (st && st.__cancel) st.__cancel();
+      });
+    }
+
     // 暫停鈕只掛一次監聽，狀態存在 panel 上（同一頁第二次上傳才不會雙重觸發）
     if (pauseBtn && !pauseBtn.dataset.bound) {
       pauseBtn.dataset.bound = "1";
@@ -617,13 +671,14 @@
             }
             state.sentBytes += v;
             render();
-          });
+          }, state.xhrs);
           if (js && js.throttled && note) {
             note.textContent = fill(S.throttled, { mbps: js.throttle_mbps || 90 });
             if (panel) panel.classList.add("throttled");
           }
         } catch (err) {
           state.sentBytes -= counted;
+          if (state.cancelled) { setRow(t, S.qCancelled, "idle"); return; }
           state.failed = err;
           setRow(t, S.failed, "err");
           return;
@@ -691,10 +746,18 @@
     await allDone;
     if (watch) { try { watch.close(); } catch (e) { /* already closed */ } }
     clearInterval(speedTimer);
+    if (state.cancelled && !claim) {
+      // Workers have stopped; now drop the staged chunks server-side too.
+      await discardChunks();
+      window.toast(S.cancelled);
+      if (btn) btn.loading = false;
+      if (pct) pct.textContent = "0%";
+      return "cancelled";
+    }
     if (state.failed && !claim) {
       window.toast(S.fail + state.failed.message);
       if (btn) btn.loading = false;
-      return;
+      return "failed";
     }
     if (pct) pct.textContent = S.merging;
     const elapsed = Math.max((performance.now() - startedAt) / 1000, 0.001);
@@ -744,7 +807,7 @@
         fd.append("index", String(bad));
         fd.append("filename", file.name);
         fd.append("total_size", String(file.size));
-        await xhrPost(form.action, fd);
+        await xhrPost(form.action, fd, null, state.xhrs);
         data = await doMerge();
       }
       if (btn) btn.loading = false;
@@ -764,8 +827,13 @@
           rows.push(linkRow(S.rowLink, share,
             `<mdui-button variant="text" data-copy="${esc(share)}">${esc(S.copy)}</mdui-button>`));
         }
+        const pageUrl = (mergeUrl || "").includes("/api/share/merge_chunks")
+          ? (fieldValue(form, "token") ? `/preview/sh/${fieldValue(form, "token")}/${data.file_id}` : "")
+          : data.folder_id ? `/preview/pub/${data.folder_id}/${data.file_id}` : `/preview/single/${data.file_id}`;
         rows.push(linkRow(S.rowDirect, durl,
-          `<mdui-button variant="text" data-preview="${esc(durl)}?preview=1" data-name="${esc(data.filename)}">${esc(S.preview)}</mdui-button>` +
+          (pageUrl
+            ? `<a href="${esc(pageUrl)}"><mdui-button variant="text">${esc(S.preview)}</mdui-button></a>`
+            : `<mdui-button variant="text" data-preview="${esc(durl)}?preview=1" data-name="${esc(data.filename)}">${esc(S.preview)}</mdui-button>`) +
           `<mdui-button variant="text" data-copy="${esc(durl)}">${esc(S.copy)}</mdui-button>`));
         if (furl) {
           rows.push(linkRow(S.rowFolder, furl,
@@ -793,7 +861,7 @@
             `<mdui-button variant="text" data-copy="${esc(share)}">${esc(S.copy)}</mdui-button>`));
         }
         rows.push(linkRow(S.rowDirect, durl,
-          `<mdui-button variant="text" data-preview="${esc(durl)}?preview=1" data-name="${esc(data.filename || file.name)}">${esc(S.preview)}</mdui-button>` +
+          `<a href="/preview/${esc(data.file_id)}"><mdui-button variant="text">${esc(S.preview)}</mdui-button></a>` +
           `<mdui-button variant="text" data-copy="${esc(durl)}">${esc(S.copy)}</mdui-button>`));
         if (out) out.innerHTML = resultCard(S.upDone, data.filename || file.name, stats, rows);
         if (panel) panel.hidden = true;
@@ -804,10 +872,96 @@
         }));
         window.toast(S.done);
       }
+      return "done";
     } catch (err) {
       window.toast(S.mergeFail + err.message);
       if (btn) btn.loading = false;
+      return "failed";
     }
+  }
+
+  // ---- 上傳佇列：多檔依序上傳（同一時間只跑一檔），每檔可单独取消 ----
+  // Queued items never started have no server chunks to clean; the active
+  // item's cancel aborts its XHRs and discards its staged chunk dir.
+  function enqueueUploads(form, files) {
+    const panel = form.querySelector("[data-tp]");
+    const qWrap = panel && panel.querySelector("[data-tp-queue]");
+    const qList = panel && panel.querySelector("[data-tp-queue-list]");
+    if (!panel || !qList) {
+      // No thread panel (should not happen): fall back to plain sequential.
+      return (async () => { for (const f of files) await chunkedUpload(form, f); })();
+    }
+    if (!form.__uploadQueue) form.__uploadQueue = { items: [], running: false };
+    const q = form.__uploadQueue;
+    const items = [];
+    for (const file of files) {
+      const li = document.createElement("li");
+      li.dataset.st = "queued";
+      const nm = document.createElement("span");
+      nm.className = "q-name";
+      nm.textContent = file.webkitRelativePath || file.name;
+      nm.title = file.webkitRelativePath || file.name;
+      const st = document.createElement("span");
+      st.className = "q-st";
+      st.textContent = S.queued;
+      const cx = document.createElement("mdui-button-icon");
+      cx.setAttribute("icon", "close");
+      cx.setAttribute("title", S.cancelled);
+      const item = { file, li, st, cx, status: "queued", cancel: null };
+      item.doCancel = () => {
+        if (item.status === "queued") {
+          item.status = "cancelled";
+          li.dataset.st = "cancelled";
+          st.textContent = S.qCancelled;
+          cx.remove();
+        } else if (item.status === "active" && item.cancel) {
+          item.cancel();
+        }
+      };
+      cx.addEventListener("click", () => item.doCancel());
+      li.appendChild(nm); li.appendChild(st); li.appendChild(cx);
+      qList.appendChild(li);
+      q.items.push(item);
+      items.push(item);
+    }
+    qWrap.hidden = false;
+    panel.hidden = false;
+    if (q.running) return q.pumpPromise || Promise.resolve();
+    q.running = true;
+    q.pumpPromise = (async () => {
+      try {
+        let idx = 0;
+        while (idx < q.items.length) {
+          const item = q.items[idx++];
+          if (item.status !== "queued") continue;
+          item.status = "active";
+          item.li.dataset.st = "active";
+          item.st.textContent = S.uploading;
+          item.cx.remove();
+          panel.hidden = false;
+          const result = await chunkedUpload(form, item.file, {
+            registerCancel: (fn) => { item.cancel = fn; },
+          });
+          item.cancel = null;
+          item.status = result === "cancelled" ? "cancelled"
+            : result === "done" ? "done" : "failed";
+          item.li.dataset.st = item.status;
+          item.st.textContent = item.status === "done" ? S.qDone
+            : item.status === "cancelled" ? S.qCancelled : S.qFailed;
+          // Keep the queue visible with final statuses at the end of a run;
+          // the progress panel itself hides again after each success.
+          panel.hidden = false;
+          const pctEl = panel.querySelector("[data-tp-pct]");
+          const barEl = panel.querySelector("[data-tp-bar]");
+          if (pctEl) pctEl.textContent = item.status === "done" ? "100%" : pctEl.textContent;
+          if (barEl && item.status === "done") barEl.value = 1;
+        }
+      } finally {
+        q.running = false;
+        q.pumpPromise = null;
+      }
+    })();
+    return q.pumpPromise;
   }
 
   // ---- 並行下載：Range 分段並行抓取後合併 ----
@@ -1096,10 +1250,8 @@
     setTargetFolder(form, scope, folderId);
     const list = Array.from(files);
     if (!list.length) { window.toast(S.needFile); return; }
-    for (let i = 0; i < list.length; i++) {
-      if (list.length > 1) window.toast(fill(S.multi, { i: i + 1, n: list.length, name: list[i].name }));
-      await chunkedUpload(form, list[i]);
-    }
+    if (list.length > 1) window.toast(fill(S.multi, { i: 1, n: list.length, name: list[0].name }));
+    await enqueueUploads(form, list);
     if (label) window.toast(S.uploadedTo + label);
   }
 
@@ -1140,6 +1292,25 @@
       if (row) adjustCountsForVisualMove(row, scope, folderId);
       window.toast(label ? S.moved + label : S.movedOut);
     } catch { window.toast(S.moveFail); }
+  }
+
+  async function moveFolderDropped(folderId, parent, label, fromParent) {
+    try {
+      const data = await postJSON("/api/folders/move", { folder_id: folderId, parent: parent || "" });
+      const row = document.querySelector(`mdui-list-item[data-movefolder="${CSS.escape(folderId)}"]`);
+      if (row) {
+        const form = formForScope("private");
+        const viewed = form ? (fieldValue(form, "folder_id") || "") : "";
+        if ((fromParent || "") === viewed && (parent || "") !== viewed) {
+          const card = row.closest(".card-pad");
+          afterRowGone(row);
+          void card;
+        } else {
+          row.setAttribute("data-from", parent || "");
+        }
+      }
+      window.toast(label ? S.moved + label : S.movedOut + (data.name ? " " + data.name : ""));
+    } catch { window.toast(S.moveFolderFail); }
   }
 
   // ---- URL 上傳：伺服器經 proxy 抓回來當公開上傳 ----
@@ -1206,8 +1377,23 @@
       if (hint) hint.hidden = !on;
     };
 
-    // dragging an existing file row out of a list
+    // dragging an existing file row (or a private folder row) out of a list
     root.addEventListener("dragstart", (ev) => {
+      const frow = ev.target.closest ? ev.target.closest("[data-movefolder]") : null;
+      if (frow) {
+        const fpayload = JSON.stringify({
+          kind: "movefolder",
+          id: frow.getAttribute("data-movefolder"),
+          scope: "private",
+          from: frow.getAttribute("data-from") || "",
+          name: (frow.querySelector(".fname") || {}).textContent || "",
+        });
+        ev.dataTransfer.setData(MOVE_MIME, fpayload);
+        ev.dataTransfer.setData("text/plain", frow.getAttribute("data-droplabel") || "");
+        ev.dataTransfer.effectAllowed = "move";
+        frow.classList.add("dragging");
+        return;
+      }
       const row = ev.target.closest ? ev.target.closest("[data-move]") : null;
       if (!row) return;
       const payload = JSON.stringify({
@@ -1223,7 +1409,7 @@
       row.classList.add("dragging");
     });
     root.addEventListener("dragend", (ev) => {
-      const row = ev.target.closest ? ev.target.closest("[data-move]") : null;
+      const row = ev.target.closest ? ev.target.closest("[data-move], [data-movefolder]") : null;
       if (row) row.classList.remove("dragging");
       root.querySelectorAll(".dragover").forEach((el) => el.classList.remove("dragover"));
       if (hint) hint.hidden = true;
@@ -1256,6 +1442,11 @@
         const scope = scopeOf(target) || (target.getAttribute("data-dropscope") || "private");
         const folderId = target.getAttribute("data-dropfolder") || "";
         const label = target.getAttribute("data-droplabel") || "";
+        if (move && move.kind === "movefolder" && !files.length) {
+          if (scope !== "private") { window.toast(S.noCross); return; }
+          if (folderId === move.id) return;
+          return moveFolderDropped(move.id, folderId, label, move.from);
+        }
         if (move && !files.length) {
           if ((move.scope || scope) !== scope) { window.toast(S.noCross); return; }
           return moveDropped(move.id, scope, folderId, label, move.from);
@@ -1299,6 +1490,222 @@
 
     installDragDrop();
 
+    // ---- Drive lazy list: /api/drive/list paging + search + server sort ----
+    const drivePagers = new Map();
+    function pagerFor(list) {
+      if (!drivePagers.has(list)) {
+        drivePagers.set(list, {
+          scope: list.getAttribute("data-scope") || "private",
+          folder: list.getAttribute("data-folder") || "",
+          offset: parseInt(list.getAttribute("data-offset") || "0", 10) || 0,
+          q: list.getAttribute("data-q") || "",
+          sortBy: list.getAttribute("data-sort-by") || "time",
+          sortDir: list.getAttribute("data-sort-dir") || "desc",
+          loading: false,
+        });
+      }
+      return drivePagers.get(list);
+    }
+    function pagerSentinel(list) {
+      const card = list.closest(".card-pad");
+      return card ? card.querySelector("[data-list-sentinel]") : null;
+    }
+    function pagerWireSentinel(list) {
+      const s = pagerSentinel(list);
+      if (!s) return;
+      const btn = s.querySelector("[data-list-more]");
+      if (btn && !btn.dataset.bound) {
+        btn.dataset.bound = "1";
+        btn.addEventListener("click", () => pagerLoad(list, {}));
+      }
+      if (s.__observer) return;
+      if (typeof IntersectionObserver !== "undefined") {
+        s.__observer = new IntersectionObserver((entries) => {
+          if (entries.some((e) => e.isIntersecting)) pagerLoad(list, {});
+        }, { rootMargin: "600px" });
+        s.__observer.observe(s);
+      }
+    }
+    async function pagerLoad(list, opts) {
+      const st = pagerFor(list);
+      if (st.loading) return;
+      const reset = !!(opts && opts.reset);
+      if (opts && opts.reset) {
+        st.offset = 0;
+        if (opts.q !== undefined) st.q = opts.q;
+        if (opts.sortBy !== undefined) st.sortBy = opts.sortBy;
+        if (opts.sortDir !== undefined) st.sortDir = opts.sortDir;
+      }
+      st.loading = true;
+      try {
+        const params = new URLSearchParams({
+          scope: st.scope, folder: st.folder, offset: String(st.offset),
+          q: st.q, sort_by: st.sortBy, sort_dir: st.sortDir, limit: "60",
+        });
+        const res = await fetch("/api/drive/list?" + params.toString());
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        if (reset) {
+          list.querySelectorAll("mdui-list-item:not(.frow)").forEach((r) => r.remove());
+          list.querySelectorAll("mdui-list-item.frow").forEach((r) => {
+            const nm = r.getAttribute("data-sort-name") || "";
+            r.hidden = !!st.q && !nm.includes(st.q.toLowerCase());
+          });
+        }
+        if (data.html) list.insertAdjacentHTML("beforeend", data.html);
+        st.offset = data.next_offset;
+        list.setAttribute("data-offset", String(st.offset));
+        list.setAttribute("data-q", st.q);
+        list.setAttribute("data-sort-by", st.sortBy);
+        list.setAttribute("data-sort-dir", st.sortDir);
+        const card = list.closest(".card-pad");
+        let empty = card && card.querySelector("[data-drive-empty]");
+        const visibleFolders = Array.from(list.querySelectorAll("mdui-list-item.frow")).some((r) => !r.hidden);
+        if (reset && !data.total && !visibleFolders) {
+          if (!empty) {
+            empty = document.createElement("mdui-card");
+            empty.setAttribute("variant", "filled");
+            empty.className = "empty";
+            empty.setAttribute("data-drive-empty", "");
+            empty.textContent = S.emptyFiles;
+            list.insertAdjacentElement("afterend", empty);
+          }
+          empty.hidden = false;
+        } else if (empty) {
+          empty.hidden = true;
+        }
+        if (!data.has_more) {
+          const s = pagerSentinel(list);
+          if (s) s.remove();
+        } else {
+          pagerWireSentinel(list);
+        }
+      } catch (e) {
+        window.toast(S.fail + e.message);
+      } finally {
+        st.loading = false;
+      }
+    }
+    window.__drivePagerReset = (list, o) => pagerLoad(list, Object.assign({ reset: true }, o || {}));
+
+    document.querySelectorAll("[data-drive-list]").forEach((list) => {
+      pagerFor(list);
+      pagerWireSentinel(list);
+    });
+    document.querySelectorAll("[data-drive-search]").forEach((input) => {
+      let timer = null;
+      const onInput = () => {
+        const card = input.closest(".card-pad");
+        const list = card && card.querySelector("[data-drive-list]");
+        if (!list) return;
+        const inner = input.querySelector ? input.querySelector("input") : null;
+        const v = String(input.value != null && input.value !== "" ? input.value : inner ? inner.value : "").trim();
+        clearTimeout(timer);
+        timer = setTimeout(() => pagerLoad(list, { reset: true, q: v }), 250);
+      };
+      input.addEventListener("input", onInput);
+      input.addEventListener("change", onInput);
+    });
+
+    // Grid / list view toggle (persisted)
+    function applyViewMode(mode) {
+      document.querySelectorAll("[data-drive-list]").forEach((list) => {
+        list.classList.toggle("view-grid", mode === "grid");
+        list.classList.toggle("view-list", mode !== "grid");
+      });
+      document.querySelectorAll("[data-view-mode]").forEach((b) => {
+        b.style.opacity = b.getAttribute("data-view-mode") === mode ? "1" : ".45";
+      });
+    }
+    let storedView = "list";
+    try { storedView = localStorage.getItem("caveman-view-mode") || "list"; } catch (e) { /* private mode */ }
+    applyViewMode(storedView === "grid" ? "grid" : "list");
+    document.querySelectorAll("[data-view-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-view-mode");
+        try { localStorage.setItem("caveman-view-mode", mode); } catch (e) { /* ignore */ }
+        applyViewMode(mode);
+      });
+    });
+
+    // Double-click: file row -> preview PAGE, folder row -> open folder.
+    // Single click on a row just selects it (Drive-style).
+    document.addEventListener("dblclick", (ev) => {
+      if (!ev.target.closest) return;
+      if (ev.target.closest("mdui-button, mdui-button-icon, input, textarea")) return;
+      const frow = ev.target.closest("mdui-list-item.frow");
+      if (frow) {
+        const open = frow.getAttribute("data-open");
+        const link = frow.querySelector("a.fname");
+        const href = open || (link && link.getAttribute("href"));
+        if (href) window.location.href = href;
+        return;
+      }
+      if (ev.target.closest("a")) return;
+      const row = ev.target.closest("[data-preview-page]");
+      if (row) window.location.href = row.getAttribute("data-preview-page");
+    });
+    document.addEventListener("click", (ev) => {
+      if (!ev.target.closest) return;
+      if (ev.target.closest("mdui-button, mdui-button-icon, a, input, textarea")) return;
+      const row = ev.target.closest("mdui-list-item");
+      if (!row) {
+        document.querySelectorAll("mdui-list-item.selected").forEach((r) => r.classList.remove("selected"));
+        return;
+      }
+      const list = row.closest("mdui-list");
+      if (list) list.querySelectorAll("mdui-list-item.selected").forEach((r) => { if (r !== row) r.classList.remove("selected"); });
+      row.classList.toggle("selected");
+    });
+
+    // Trash actions + cancel-all-queued (delegated; rows are server-rendered)
+    document.addEventListener("click", async (ev) => {
+      const hit = (sel) => (ev.target && ev.target.closest ? ev.target.closest(sel) : null);
+      const cancelAll = hit("[data-tp-cancel]");
+      if (cancelAll) {
+        const form = cancelAll.closest("form[data-chunked]");
+        const qq = form && form.__uploadQueue;
+        if (qq) qq.items.forEach((it) => it.doCancel && it.doCancel());
+        return;
+      }
+      const restore = hit("[data-trash-restore]");
+      if (restore) {
+        try {
+          await postJSON("/api/trash/restore", {
+            file_id: restore.getAttribute("data-file") || "",
+            folder_id: restore.getAttribute("data-folder") || "",
+          });
+          window.toast(S.restored);
+          window.location.reload();
+        } catch { window.toast(S.trashFail); }
+        return;
+      }
+      const purge = hit("[data-trash-purge]");
+      if (purge) {
+        const row = purge.closest("mdui-list-item");
+        const name = row && row.querySelector(".fname") ? row.querySelector(".fname").textContent : "";
+        if (!window.confirm(purgeConfirm(name))) return;
+        try {
+          await postJSON("/api/trash/purge", {
+            file_id: purge.getAttribute("data-file") || "",
+            folder_id: purge.getAttribute("data-folder") || "",
+          });
+          window.toast(S.purged);
+          window.location.reload();
+        } catch { window.toast(S.trashFail); }
+        return;
+      }
+      const emptyBtn = hit("[data-trash-empty]");
+      if (emptyBtn) {
+        if (!window.confirm(CONFIRM.emptyTrash[key])) return;
+        try {
+          await postJSON("/api/trash/empty", {});
+          window.toast(S.trashEmptied);
+          window.location.reload();
+        } catch { window.toast(S.trashFail); }
+      }
+    });
+
     const themeBtn = document.getElementById("theme-toggle");
     if (themeBtn) themeBtn.addEventListener("click", () => {
       const root = document.documentElement;
@@ -1340,10 +1747,8 @@
         else if (fIn && fIn.files && fIn.files.length) files = Array.from(fIn.files);
         delete form.dataset.dirpick;
         if (!files.length) { window.toast(S.needFile); return; }
-        for (let i = 0; i < files.length; i++) {
-          if (files.length > 1) window.toast(fill(S.multi, { i: i + 1, n: files.length, name: files[i].name }));
-          await chunkedUpload(form, files[i]);
-        }
+        if (files.length > 1) window.toast(fill(S.multi, { i: 1, n: files.length, name: files[0].name }));
+        await enqueueUploads(form, files);
       });
     });
 
@@ -1387,8 +1792,9 @@
         const got = await askNamePerm(S.newFolder, "");
         if (!got) return;
         try {
-          const data = await postJSON("/api/folders", { name: got.name, perm: got.perm });
-          insertRow(folderRowHtml(data.folder_id, data.name || got.name, 0, Date.now() / 1000, false));
+          const parent = btn.getAttribute("data-parent") || "";
+          const data = await postJSON("/api/folders", { name: got.name, perm: got.perm, parent });
+          insertRow(folderRowHtml(data.folder_id, data.name || got.name, 0, Date.now() / 1000, false, parent));
           window.toast(S.mkdirOk);
         } catch { window.toast(S.mkdirFail); }
       });
@@ -1432,7 +1838,9 @@
       if (pv) { preview(pv.getAttribute("data-preview"), pv.getAttribute("data-name") || ""); return; }
       const zip = hit("[data-zip]");
       if (zip) { window.location.href = zip.getAttribute("data-zip"); return; }
-      const opener = hit("[data-open]");
+      // Only the open BUTTON navigates on single click; the folder row itself
+      // carries data-open too (double-click opens, single click selects).
+      const opener = hit("mdui-button-icon[data-open]");
       if (opener) { ev.preventDefault(); ev.stopPropagation(); window.location.href = opener.getAttribute("data-open"); return; }
 
       // 改名：資料夾
@@ -1569,7 +1977,7 @@
         const name = ddir.getAttribute("data-name") || "";
         const count = ddir.getAttribute("data-count") || "0";
         const isPub = ddir.hasAttribute("data-delpubdir");
-        if (!window.confirm(isPub ? pubFolderConfirm(name, count) : folderConfirm(name, count))) return;
+        if (!window.confirm(isPub ? pubFolderConfirm(name, count) : folderTrashConfirm(name, count))) return;
         try {
           const res = await fetch(ddir.getAttribute(isPub ? "data-delpubdir" : "data-delete-dir"), { method: "POST" });
           if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1588,7 +1996,7 @@
               card.appendChild(mark);
             }
           }
-          window.toast(S.deleted);
+          window.toast(isPub ? S.deleted : S.trashed);
         } catch { window.toast(S.deleteFail); }
         return;
       }
@@ -1597,7 +2005,11 @@
       const del = hit("[data-delete]");
       if (del) {
         const name = del.getAttribute("data-name") || "";
-        if (!window.confirm(fileConfirm(name))) return;
+        const delRow = del.closest("mdui-list-item");
+        const delScope = delRow ? (delRow.getAttribute("data-scope") || "private") : "private";
+        const delUrl0 = del.getAttribute("data-delete") || "";
+        const isTrashable = delScope === "private" && delUrl0.startsWith("/del/");
+        if (!window.confirm(isTrashable ? fileTrashConfirm(name) : fileConfirm(name))) return;
         if (del.hasAttribute("data-delete-post")) {
           try {
             const res = await fetch(del.getAttribute("data-delete"), { method: "POST" });
@@ -1609,7 +2021,7 @@
               afterRowGone(row);
               if (from) adjustFolderCount(scope, from, -1);
             }
-            window.toast(S.deleted);
+            window.toast(isTrashable ? S.trashed : S.deleted);
           } catch { window.toast(S.deleteFail); }
           return;
         }
@@ -1659,9 +2071,24 @@
         }
         return parseFloat(a.getAttribute("data-sort-" + by) || "0") - parseFloat(b.getAttribute("data-sort-" + by) || "0");
       };
+      const isPagerList = list.hasAttribute("data-drive-list");
       const apply = () => {
         const by = bar.getAttribute("data-by") || "time";
         const desc = (bar.getAttribute("data-dir") || "desc") === "desc";
+        if (isPagerList) {
+          // Server-side: files come from /api/drive/list in this order;
+          // only the (few, always-rendered) folder rows sort locally.
+          const foldersOnly = Array.from(list.querySelectorAll("mdui-list-item.frow"));
+          const wrap = desc ? -1 : 1;
+          foldersOnly.sort((a, b) => wrap * cmp(a, b));
+          const firstFile = list.querySelector("mdui-list-item:not(.frow)");
+          foldersOnly.forEach((el) => {
+            if (firstFile) list.insertBefore(el, firstFile); else list.appendChild(el);
+          });
+          btns.forEach((b) => b.setAttribute("variant", b.getAttribute("data-sort-by") === by ? "filled" : "text"));
+          if (dirBtn) dirBtn.setAttribute("icon", desc ? "arrow_downward" : "arrow_upward");
+          return;
+        }
         const items = Array.from(list.querySelectorAll("mdui-list-item"));
         const folders = items.filter((el) => el.classList.contains("frow"));
         const files = items.filter((el) => !el.classList.contains("frow"));
@@ -1673,10 +2100,25 @@
         btns.forEach((b) => b.setAttribute("variant", b.getAttribute("data-sort-by") === by ? "filled" : "text"));
         if (dirBtn) dirBtn.setAttribute("icon", desc ? "arrow_downward" : "arrow_upward");
       };
-      btns.forEach((b) => b.addEventListener("click", () => { bar.setAttribute("data-by", b.getAttribute("data-sort-by")); apply(); }));
+      btns.forEach((b) => b.addEventListener("click", () => {
+        bar.setAttribute("data-by", b.getAttribute("data-sort-by"));
+        apply();
+        if (isPagerList && window.__drivePagerReset) {
+          window.__drivePagerReset(list, {
+            sortBy: b.getAttribute("data-sort-by"),
+            sortDir: bar.getAttribute("data-dir") || "desc",
+          });
+        }
+      }));
       if (dirBtn) dirBtn.addEventListener("click", () => {
         bar.setAttribute("data-dir", (bar.getAttribute("data-dir") || "desc") === "desc" ? "asc" : "desc");
         apply();
+        if (isPagerList && window.__drivePagerReset) {
+          window.__drivePagerReset(list, {
+            sortBy: bar.getAttribute("data-by") || "time",
+            sortDir: bar.getAttribute("data-dir"),
+          });
+        }
       });
       apply();
     });
