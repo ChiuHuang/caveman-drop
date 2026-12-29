@@ -556,7 +556,7 @@ async def share_page(request: Request, token: str):
             <form action="/api/public/chunk" method="post" data-chunked data-merge="/api/share/merge_chunks" data-public="1">
               <input type="hidden" name="token" value="{html.escape(token)}">
               <div class="form-row">
-                <input type="file" name="file" multiple required>
+                <input type="file" name="file" multiple>
                 <mdui-button type="submit" icon="cloud_upload">{html.escape(t(lang, "btn_upload"))}</mdui-button>
               </div>
               {thread_panel(lang)}
