@@ -28,6 +28,7 @@ from ..storage import (
     chunk_dir,
     clean_name,
     discard_chunk_dir,
+    ensure_private_folder_path,
     client_ip,
     create_private_folder,
     create_share,
@@ -93,6 +94,9 @@ class MergePayload(BaseModel):
     filename: str
     total_chunks: Optional[int] = None
     folder_id: Optional[str] = None
+    # Browser-relative path for folder uploads ("gui/sub/file.png"); its
+    # directory segments become nested private folders under folder_id.
+    rel_path: Optional[str] = None
     description: str = ""
     # Hash-claim fast path: verified claim_id + sha256 instead of chunks.
     sha256: Optional[str] = None
@@ -176,6 +180,7 @@ class ShareMergePayload(BaseModel):
     upload_id: Optional[str] = None
     filename: str
     total_chunks: Optional[int] = None
+    rel_path: Optional[str] = None
     token: str
     sha256: Optional[str] = None
     claim_id: Optional[str] = None
@@ -486,12 +491,13 @@ async def share_merge_chunks(request: Request, payload: ShareMergePayload):
         cdir = _os.path.join(settings.tmp_dir, f"pub_{payload.upload_id}")
         fid, written = assemble_chunks(cdir, payload.total_chunks, None, expected_chunk_hashes=payload.chunk_hashes)
     content_type = _mime.guess_type(payload.filename)[0] or "application/octet-stream"
-    save_entry(
-        settings.upload_dir,
-        fid,
-        {"filename": payload.filename, "ext": ext, "content_type": content_type,
-         "folder": folder_id, "size": written},
-    )
+    if payload.rel_path:
+        folder_id = ensure_private_folder_path(folder_id, payload.rel_path)
+    _smeta = {"filename": payload.filename, "ext": ext, "content_type": content_type,
+              "folder": folder_id, "size": written}
+    if payload.rel_path:
+        _smeta["path"] = clean_name(payload.rel_path.replace("\\", "/"), 500)
+    save_entry(settings.upload_dir, fid, _smeta)
     bw_record(ip, None, written)
     base = base_url(request)
     download_url = f"{base}/dl/sh/{payload.token}/{fid}"
@@ -786,6 +792,10 @@ async def merge_chunks(request: Request, payload: MergePayload):
         folders = get_private_folders()
         if folder_id not in folders:
             raise HTTPException(404, "Folder not found")
+    if payload.rel_path:
+        # Folder upload: preserve the directory structure as nested
+        # folders instead of flattening every file into folder_id.
+        folder_id = ensure_private_folder_path(folder_id, payload.rel_path)
     if claimed_size is not None:
         fid, written = payload.sha256, claimed_size
     else:
@@ -793,18 +803,17 @@ async def merge_chunks(request: Request, payload: MergePayload):
         fid, written = assemble_chunks(cdir, payload.total_chunks, None, expected_chunk_hashes=payload.chunk_hashes)
     _, ext = os.path.splitext(payload.filename)
     content_type = mimetypes.guess_type(payload.filename)[0] or "application/octet-stream"
-    save_entry(
-        settings.upload_dir,
-        fid,
-        {
-            "filename": payload.filename,
-            "ext": ext,
-            "folder": folder_id,
-            "description": clean_name(payload.description, 200),
-            "content_type": content_type,
-            "size": written,
-        },
-    )
+    _meta = {
+        "filename": payload.filename,
+        "ext": ext,
+        "folder": folder_id,
+        "description": clean_name(payload.description, 200),
+        "content_type": content_type,
+        "size": written,
+    }
+    if payload.rel_path:
+        _meta["path"] = clean_name(payload.rel_path.replace("\\", "/"), 500)
+    save_entry(settings.upload_dir, fid, _meta)
     base = base_url(request)
     download_url = f"{base}/dl/{fid}"
     # Obscure-subdomain capability link (userc<random>ntent.<domain>/<5-char

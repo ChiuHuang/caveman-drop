@@ -780,6 +780,10 @@
       const body = claim
         ? { sha256: claim.sha256, claim_id: claim.claim_id, filename: file.name }
         : { upload_id: uploadId, filename: file.name, total_chunks: total };
+      // Folder uploads: send the relative path so the server recreates the
+      // folder structure instead of flattening every file into the target.
+      const relPath = file.webkitRelativePath || "";
+      if (relPath && relPath.includes("/")) body.rel_path = relPath;
       const desc = fieldValue(form, "description");
       if (desc) body.description = desc;
       if (isPublic) {

@@ -1818,6 +1818,42 @@ def create_private_folder(
     return fid, meta
 
 
+def private_folder_path_segments(rel_path: str) -> list[str]:
+    """Directory segments of an upload's relative path, filename excluded.
+
+    Segments are sanitized one by one (``.``/``..``/empty dropped), so a
+    crafted rel_path can never escape the target folder via parent refs.
+    """
+    parts: list[str] = []
+    for seg in str(rel_path or "").replace("\\", "/").split("/"):
+        seg = clean_name(seg)
+        if seg and seg not in (".", ".."):
+            parts.append(seg)
+    return parts[:-1]
+
+
+def ensure_private_folder_path(parent_id: str | None, rel_path: str) -> str | None:
+    """Walk/create the nested private folders for an upload's rel_path
+    directories under ``parent_id``; returns the deepest folder id (or the
+    original parent when the path has no directories). Existing folders
+    with the same name under the same parent are reused."""
+    cur = str(parent_id or "")
+    for seg in private_folder_path_segments(rel_path)[:8]:
+        folders = get_private_folders()
+        found = next(
+            (
+                fid
+                for fid, m in folders.items()
+                if str((m or {}).get("parent") or "") == cur and (m or {}).get("name") == seg
+            ),
+            None,
+        )
+        if not found:
+            found, _meta = create_private_folder(seg, seg, parent=cur)
+        cur = found
+    return cur or parent_id
+
+
 def move_private_folder(fid: str, parent: str = "") -> dict:
     """Re-parent a folder (drag folder onto folder/crumb). ``parent=""``
     moves it to the top level. Cycles are rejected."""

@@ -47,6 +47,7 @@ from ..storage import (
     entry_meta,
     folder_lock,
     payload_path,
+    private_folder_path_segments,
     probe_check,
     public_folder_dir,
     public_folder_download_limit,
@@ -91,6 +92,10 @@ class PublicMergePayload(BaseModel):
     filename: str
     total_chunks: Optional[int] = None
     folder: Optional[str] = None
+    # Folder-upload relative path; with no explicit folder target its first
+    # segment names the public folder (deeper segments flatten into it —
+    # public folders are single-level).
+    rel_path: Optional[str] = None
     description: str = ""
     # Hash-claim fast path: verified claim_id + sha256 instead of chunks.
     sha256: Optional[str] = None
@@ -548,10 +553,18 @@ async def public_merge_chunks(request: Request, payload: PublicMergePayload):
     }
     if request.session.get("auth"):
         entry["auth_upload"] = True  # password-uploaded: exempt from download limits
+    if payload.rel_path:
+        entry["path"] = clean_name(payload.rel_path.replace("\\", "/"), 500)
 
-    if payload.folder:
+    effective_folder = payload.folder
+    if not effective_folder and payload.rel_path:
+        segs = private_folder_path_segments(payload.rel_path)
+        if segs:
+            effective_folder = segs[0]
+
+    if effective_folder:
         folder_id = resolve_public_folder(
-            payload.folder,
+            effective_folder,
             t(lang_for(request), "unnamed_folder"),
             owner=_folder_owner(request),
         )
